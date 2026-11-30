@@ -133,12 +133,6 @@ let
     '';
   };
 
-  # Minimize on Close v2.0.3.0-unsupported (strict_max_version="*") so clicking X minimizes Thunderbird instead of quitting
-  minimizeOnCloseXpi = pkgs.fetchurl {
-    url = "https://github.com/rsjtdrjgfuzkfg/thunderbird-minimizeonclose/releases/download/v2.0.3.0/minimizeonclose-unsupported.xpi";
-    hash = "sha256-ELRQvwAYLL+uQqGCING6q4ufza988w1EqVo1844VZ9g=";
-  };
-
   # Native KDE Plasma 6 Wayland tray bridge for Thunderbird (autostart minimized, left-click toggle, hide from taskbar when minimized)
   thunderbirdTrayPython = pkgs.python3.withPackages (ps: [ ps.pyqt6 ]);
   thunderbirdTray = pkgs.writeShellApplication {
@@ -400,10 +394,19 @@ in
       enableUserSlices = true;
     };
 
-    # Cap hung user services (e.g. plasmashell) during logout/shutdown instead of waiting 90s
-    user.extraConfig = ''
-      DefaultTimeoutStopSec=15s
-    '';
+    user = {
+      # Cap hung user services (e.g. plasmashell) during logout/shutdown instead of waiting 90s
+      extraConfig = ''
+        DefaultTimeoutStopSec=15s
+      '';
+
+      # Stop DrKonqi's coredump launcher socket on logout and restart it on re-login so display-less crashes never loop
+      sockets."drkonqi-coredump-launcher" = {
+        overrideStrategy = "asDropin";
+        partOf = [ "graphical-session.target" ];
+        wantedBy = [ "graphical-session.target" ];
+      };
+    };
   };
 
   zramSwap = {
@@ -471,6 +474,12 @@ in
       };
       pulse.enable = true;
       jack.enable = true;
+      # Avoid mod.x11-bell SEGV in libspa-support when XWayland exits on logout
+      extraConfig.pipewire."10-disable-x11-bell" = {
+        "context.properties" = {
+          "module.x11.bell" = false;
+        };
+      };
     };
 
     printing.enable = true;
@@ -558,10 +567,6 @@ in
         # Disable Thunderbird's non-clickable Wayland SNI icon so thunderbird-tray provides the sole tray icon
         "mail.biff.show_tray_icon" = false;
         "mail.biff.show_tray_icon_always" = false;
-      };
-      policies.ExtensionSettings."minimizeonclose@rsjtdrjgfuzkfg.com" = {
-        installation_mode = "normal_installed";
-        install_url = "file://${minimizeOnCloseXpi}";
       };
     };
 
