@@ -399,6 +399,11 @@ in
       enableSystemSlice = true;
       enableUserSlices = true;
     };
+
+    # Cap hung user services (e.g. plasmashell) during logout/shutdown instead of waiting 90s
+    user.extraConfig = ''
+      DefaultTimeoutStopSec=15s
+    '';
   };
 
   zramSwap = {
