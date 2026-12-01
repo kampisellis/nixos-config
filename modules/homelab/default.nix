@@ -17,5 +17,6 @@
     ./services/ntfy.nix
     ./services/searxng.nix
     ./services/slskd.nix
+    ./services/dj-library.nix
   ];
 }

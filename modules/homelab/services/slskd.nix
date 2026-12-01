@@ -36,9 +36,9 @@ in
         };
 
         shares = {
-          # Read-only share of clean Greek FLACs so Soulseek peers do not auto-ban a 0-share user
+          # Read-only share of the unified DJ Music library so Soulseek peers do not auto-ban a 0-share user
           directories = [
-            "/mnt/nas-data/Giannis/Library/Audio/ForIndex/Lossless/Ελληνικά"
+            "/mnt/nas-data/Giannis/Library/Audio/Music"
           ];
           filters = [
             "\\.ini$"
