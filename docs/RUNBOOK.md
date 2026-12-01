@@ -103,6 +103,7 @@ Runtime credentials are stored out-of-band in `/var/lib/secrets` (`0700`, `root:
 
 - `/var/lib/secrets/caddy.env` (`0400`, `root:root`) — `CLOUDFLARE_API_TOKEN=<TOKEN>` for Caddy wildcard TLS via Cloudflare DNS-01.
 - `/var/lib/secrets/searx.env` (`0400`, `root:root`) — `SEARX_SECRET_KEY=<HEX_KEY>` (generated via `openssl rand -hex 32`) for SearXNG.
+- `/var/lib/secrets/slskd.env` (`0400`, `root:root`) — `SLSKD_SLSK_USERNAME`, `SLSKD_SLSK_PASSWORD`, `SLSKD_USERNAME`, `SLSKD_PASSWORD`, `SLSKD_API_KEY` (and optional `SLSKD_JWT_KEY`) for slskd.
 - `/var/lib/secrets/upsmon.pass` (`0440`, `root:nutmon`) — `<UPSMON_PASSWORD>` (single-line password) for NUT `upsmon`.
 - `/var/lib/secrets/restic.pass` (`0400`, `root:root`) — `<RESTIC_PASSWORD>` (single-line passphrase) for the encrypted Restic repository; keep an offline copy outside the server.
 - `/var/lib/secrets/rclone-backup.conf` (`0600`, `root:root`) — rclone configuration defining the `gdrive` remote for offsite Restic and cloud sync.

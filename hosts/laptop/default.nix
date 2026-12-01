@@ -644,6 +644,7 @@ in
     haruna
     jdk11
     metadata-cleaner
+    mixxx
     obsidian
     onlyoffice-desktopeditors
     picard

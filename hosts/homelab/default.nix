@@ -29,6 +29,7 @@
     couchdb.enable = true;
     ntfy.enable = true;
     searxng.enable = true;
+    slskd.enable = true;
   };
 
   # Updates are driven by the weekly stable-nixpkgs GitHub PR + manual `just diff`/`test`/`switch`.

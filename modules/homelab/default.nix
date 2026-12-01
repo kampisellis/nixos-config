@@ -16,5 +16,6 @@
     ./services/couchdb.nix
     ./services/ntfy.nix
     ./services/searxng.nix
+    ./services/slskd.nix
   ];
 }
