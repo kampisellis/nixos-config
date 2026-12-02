@@ -650,6 +650,7 @@ in
     picard
     spotify
     strawberry
+    stremio-linux-shell
 
     amdgpu_top
     android-tools
