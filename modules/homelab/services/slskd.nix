@@ -46,10 +46,14 @@ in
             "\\.DS_Store$"
             "\\.md$"
             "\\.db$"
+            "^\\.incoming_"
+            "^\\.down_"
+            "\\.tmp$"
           ];
         };
 
         soulseek = {
+          description = "Greek & International FLAC collector. Happy sharing!";
           listen_ip_address = "0.0.0.0";
           listen_port = 50300;
           distributed_network.disable_children = true;
@@ -73,6 +77,7 @@ in
         };
 
         retention = {
+          search = 1440;
           transfers = {
             download = {
               succeeded = 1440;

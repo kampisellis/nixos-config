@@ -11,12 +11,34 @@ let
   audioRoot = "/mnt/nas-data/Giannis/Library/Audio";
   managerScript = "${audioRoot}/_tools/dj_manager.py";
 
+  flacDetective = pkgs.python3Packages.buildPythonPackage {
+    pname = "flac-detective";
+    version = "1.13.0";
+    format = "wheel";
+    src = pkgs.fetchurl {
+      url = "https://files.pythonhosted.org/packages/3d/fb/f185249800e79a74a8b07d792ca41e513b78e2ee56ff3cf805f026b487d6/flac_detective-1.13.0-py3-none-any.whl";
+      sha256 = "6935be5d67711a82157e671e2fb5b9943fcc433e22b4a56ae1636d31d30ca93a";
+    };
+    dependencies = with pkgs.python3Packages; [
+      numpy
+      scipy
+      mutagen
+      soundfile
+      rich
+    ];
+    doCheck = false;
+  };
+
   djPython = pkgs.python3.withPackages (ps: [
     ps.mutagen
     ps.numpy
+    ps.scipy
+    ps.soundfile
+    ps.rich
     ps.openpyxl
     ps.requests
     ps.pillow
+    flacDetective
   ]);
 
   djPackages = [
@@ -71,6 +93,7 @@ in
         ExecStart = "${djSync}/bin/dj-sync sync --limit 120";
         Nice = 10;
         IOSchedulingClass = "idle";
+        Environment = [ "PYTHONUNBUFFERED=1" ];
       };
     };
 
