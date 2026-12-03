@@ -1,0 +1,301 @@
+"""FastAPI routers for the 4 Crates tabs and JSON APIs, plus view-formatting helpers."""
+
+from __future__ import annotations
+
+import re
+
+_LEADING_NUM_RE = re.compile(r"^\d+_")
+_SYSTEMD_TS_RE = re.compile(r"^([A-Za-z]{3})\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})")
+_ISO_DT_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}:\d{2}))?")
+_KEEP_TOP_TAG_RE = re.compile(r"^KEEP_TOP\s*\(([^)]+)\)$", re.IGNORECASE)
+
+_WEEKDAYS_EL = {
+    "Mon": "Δευ",
+    "Tue": "Τρι",
+    "Wed": "Τετ",
+    "Thu": "Πεμ",
+    "Fri": "Παρ",
+    "Sat": "Σαβ",
+    "Sun": "Κυρ",
+}
+
+_PRUNE_REASON_MAP = {
+    "WRONG_GENRE_VA": "Λάθος είδος",
+    "DISCOG_FILLER": "Filler δισκογραφίας",
+    "SKIT_INTERLUDE": "Skit / Μικρό",
+    "TITLE_NOISE": "Noise / Demo",
+    "ANOMALY:TITLE_NOISE": "Noise / Demo",
+    "SHORT<90s": "Μικρό (<1:30)",
+    "CROSS_CRATE_DUP": "Διπλότυπο",
+    "SAME_CRATE_DUP": "Διπλότυπο",
+    "REVIEW_BLOAT": "Προς έλεγχο",
+    "VA_OR_LOW_VALUE": "Συλλογή / Χαμηλή αξία",
+    "VA_SINGLE": "Μεμονωμένο VA",
+    "CORE_DJ": "CoreDJ",
+    "KEEP": "Διατήρηση",
+    "KEEP_TOP": "Δημοφιλές",
+}
+
+_REJECTED_REASON_MAP = {
+    "DUP_IN_DB": "Ήδη στη βιβλιοθήκη",
+    "MB_MISS_AUTO_REJECT": "Δεν βρέθηκε στο MusicBrainz",
+    "DUP_IN_WISHLIST": "Ήδη στο wishlist",
+    "DUP_IN_BACKLOG": "Ήδη στο backlog",
+    "TIER_C_LOCKED": "Κλειδωμένος φάκελος",
+}
+
+_GROUP_ORDER = [
+    "Έντεχνο",
+    "Λαϊκό",
+    "Ρεμπέτικο",
+    "Ελληνικό Ροκ & Ποπ",
+    "Παραδοσιακό & Νησιώτικα",
+    "Ελληνικό Hip-Hop & Rap",
+    "Rock, Pop & Urban",
+    "Electronic & Club",
+    "World & Soundtracks",
+    "Προς Έλεγχο",
+    "Λοιπά",
+]
+
+
+def format_duration(val: object) -> str:
+    """Format seconds into mm:ss (or h:mm:ss for >= 1 hour)."""
+    try:
+        sec = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "—"
+    if sec <= 0:
+        return "—"
+    total = round(sec)
+    if total >= 3600:
+        hours = total // 3600
+        mins = (total % 3600) // 60
+        secs = total % 60
+        return f"{hours}:{mins:02d}:{secs:02d}"
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def format_number(val: object) -> str:
+    """Format integer counts with dot thousands separator (e.g. 12.621)."""
+    try:
+        return f"{int(val):,}".replace(",", ".")  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "0"
+
+
+def short_crate_name(crate_rel: str) -> str:
+    """Return a clean human-readable folder name without numeric prefixes."""
+    cr = (crate_rel or "").strip()
+    if not cr:
+        return "—"
+    if cr == "_Προς_Έλεγχο":
+        return "Προς Έλεγχο"
+    leaf = cr.split("/")[-1]
+    clean = _LEADING_NUM_RE.sub("", leaf).strip()
+    return clean or leaf
+
+
+def _crate_parent_group(crate_rel: str) -> str:
+    if crate_rel.startswith("Ελληνικά/01_Έντεχνο"):
+        return "Έντεχνο"
+    if crate_rel.startswith("Ελληνικά/02_Λαϊκό"):
+        return "Λαϊκό"
+    if crate_rel.startswith("Ελληνικά/03_Ρεμπέτικο"):
+        return "Ρεμπέτικο"
+    if crate_rel in {"Ελληνικά/04_Ελληνικό Ροκ", "Ελληνικά/06_Ποπ & Ελαφρολαϊκό"}:
+        return "Ελληνικό Ροκ & Ποπ"
+    if crate_rel.startswith("Ελληνικά/05_Παραδοσιακό & Νησιώτικα"):
+        return "Παραδοσιακό & Νησιώτικα"
+    if crate_rel.startswith("Ελληνικά/07_Ελληνικό Hip-Hop & Rap"):
+        return "Ελληνικό Hip-Hop & Rap"
+    if crate_rel.startswith("Ξένα/07_Electronic - Club"):
+        return "Electronic & Club"
+    if crate_rel in {"Ξένα/08_World - Balkan", "Ξένα/09_Soundtracks & Ambient"}:
+        return "World & Soundtracks"
+    if crate_rel.startswith("Ξένα/"):
+        return "Rock, Pop & Urban"
+    if crate_rel == "_Προς_Έλεγχο":
+        return "Προς Έλεγχο"
+    return "Λοιπά"
+
+
+def group_crates(crates_list: list[dict]) -> list[dict]:
+    """Group crates by parent category in a predictable logical order."""
+    buckets: dict[str, list[dict]] = {name: [] for name in _GROUP_ORDER}
+    for c in crates_list:
+        cr = c.get("crate_rel", "")
+        grp = _crate_parent_group(cr)
+        item = dict(c)
+        if not item.get("short_name") or item.get("short_name") == "_Προς_Έλεγχο":
+            item["short_name"] = short_crate_name(cr)
+        buckets.setdefault(grp, []).append(item)
+
+    groups: list[dict] = []
+    for name in _GROUP_ORDER:
+        items = buckets.get(name) or []
+        if not items:
+            continue
+        groups.append({
+            "title": name,
+            "crates": items,
+            "total_tracks": sum(int(x.get("total", 0) or 0) for x in items),
+        })
+    return groups
+
+
+def _map_prune_token(token: str) -> str:
+    t = token.strip()
+    if not t:
+        return ""
+    if t.startswith("CROSS_CRATE_DUP"):
+        return "Διπλότυπο"
+    m = _KEEP_TOP_TAG_RE.match(t)
+    if m:
+        tag = m.group(1).strip()
+        if tag.lower() == "authority":
+            return "Επιλογή αναφοράς"
+        return f"Δημοφιλές ({tag})"
+    return _PRUNE_REASON_MAP.get(t, t)
+
+
+def format_prune_reason(reason: str) -> str:
+    """Translate raw prune reason codes into concise Greek labels."""
+    raw = (reason or "").strip()
+    if not raw:
+        return "—"
+    parts = [p for chunk in raw.split("|") for p in chunk.split(";")]
+    mapped: list[str] = []
+    for part in parts:
+        label = _map_prune_token(part)
+        if label and label not in mapped:
+            mapped.append(label)
+    return " · ".join(mapped) if mapped else "—"
+
+
+def format_rejected_reason(reason: str) -> str:
+    """Translate auto-rejected add reason codes into Greek."""
+    raw = (reason or "").strip()
+    return _REJECTED_REASON_MAP.get(raw, raw or "—")
+
+
+def format_batch_status(status: str) -> dict[str, str]:
+    """Return Greek label and subtle visual tone for a batch status."""
+    mapping = {
+        "Completed": {"label": "Ολοκληρώθηκε", "tone": "ok"},
+        "Applied": {"label": "Εφαρμόστηκε", "tone": "neutral"},
+        "Draining": {"label": "Σε λήψη", "tone": "live"},
+        "Draft": {"label": "Πρόχειρο", "tone": "neutral"},
+    }
+    return mapping.get(status, {"label": status or "—", "tone": "neutral"})
+
+
+def format_batch_origin(origin: str) -> str:
+    """Return short Greek label for batch origin."""
+    if origin == "Agent-curated":
+        return "Agent"
+    if origin == "Auto-Rules":
+        return "Αυτόματο"
+    return origin or "—"
+
+
+def format_backlog_parts(counts: dict | None) -> list[dict[str, str]]:
+    """Build ordered non-zero human-readable backlog progress segments."""
+    c = counts or {}
+    parts: list[dict[str, str]] = []
+    pending = int(c.get("PENDING") or 0)
+    in_wl = int(c.get("IN_WISHLIST") or 0)
+    completed = int(c.get("COMPLETED") or 0)
+    stalled = int(c.get("STALLED") or 0)
+
+    if pending > 0:
+        parts.append({"text": f"{pending} σε αναμονή", "tone": "neutral"})
+    if in_wl > 0:
+        parts.append({"text": f"{in_wl} σε λήψη", "tone": "live"})
+    if completed > 0:
+        word = "ολοκληρώθηκε" if completed == 1 else "ολοκληρώθηκαν"
+        parts.append({"text": f"{completed} {word}", "tone": "neutral"})
+    if stalled > 0:
+        parts.append({"text": f"{stalled} stalled", "tone": "warn"})
+    return parts
+
+
+def format_backlog_summary(counts: dict | None) -> str:
+    """Return single-line human summary for backlog counts."""
+    parts = format_backlog_parts(counts)
+    return " · ".join(p["text"] for p in parts) if parts else "—"
+
+
+def format_backlog_status(status: str) -> dict[str, str]:
+    """Return Greek label and tone for backlog item status."""
+    mapping = {
+        "PENDING": {"label": "Σε αναμονή", "tone": "neutral"},
+        "IN_WISHLIST": {"label": "Σε λήψη", "tone": "live"},
+        "COMPLETED": {"label": "Ολοκληρώθηκε", "tone": "neutral"},
+        "STALLED": {"label": "Stalled", "tone": "warn"},
+    }
+    return mapping.get(status, {"label": status or "—", "tone": "neutral"})
+
+
+def format_slskd_state(state: str) -> dict[str, str]:
+    """Return Greek label and tone for an slskd transfer state string."""
+    s = state or ""
+    if "InProgress" in s or "Initializing" in s:
+        return {"label": "Λήψη", "tone": "live"}
+    if "Succeeded" in s:
+        return {"label": "Ολοκληρώθηκε", "tone": "neutral"}
+    if "Queued" in s or "Requested" in s:
+        return {"label": "Σε ουρά", "tone": "neutral"}
+    if any(k in s for k in ("Errored", "Rejected", "TimedOut", "Aborted", "Cancelled")):
+        return {"label": "Αποτυχία", "tone": "bad"}
+    return {"label": s or "—", "tone": "neutral"}
+
+
+def format_sync_next_run(raw: str) -> str:
+    """Format systemd NextElapse timestamp like 'Sun 2026-12-06 05:34:32 EET' -> 'Κυρ 06/12, 05:34'."""
+    val = (raw or "").strip()
+    if not val or val == "-":
+        return "—"
+    m = _SYSTEMD_TS_RE.match(val)
+    if not m:
+        return val
+    day_en, _yr, mm, dd, hhmm = m.groups()
+    day_gr = _WEEKDAYS_EL.get(day_en, day_en)
+    return f"{day_gr} {dd}/{mm}, {hhmm}"
+
+
+def format_short_datetime(iso_str: str, date_only: bool = False) -> str:
+    """Format ISO date/timestamp into compact DD/MM/YYYY or DD/MM HH:MM."""
+    val = (iso_str or "").strip()
+    if not val:
+        return "—"
+    m = _ISO_DT_RE.match(val)
+    if not m:
+        return val
+    yr, mm, dd, hhmm = m.groups()
+    if date_only or not hhmm:
+        return f"{dd}/{mm}/{yr}"
+    return f"{dd}/{mm} {hhmm}"
+
+
+def sort_zfs_pools(pools: list[dict]) -> list[dict]:
+    """Order ZFS pools with 'tank' first, 'backup' second, then alphabetically."""
+    priority = {"tank": 0, "backup": 1}
+    return sorted(pools, key=lambda p: (priority.get(p.get("name", ""), 2), p.get("name", "")))
+
+
+VIEW_HELPERS = {
+    "format_duration": format_duration,
+    "format_number": format_number,
+    "short_crate_name": short_crate_name,
+    "format_prune_reason": format_prune_reason,
+    "format_rejected_reason": format_rejected_reason,
+    "format_batch_status": format_batch_status,
+    "format_batch_origin": format_batch_origin,
+    "format_backlog_parts": format_backlog_parts,
+    "format_backlog_summary": format_backlog_summary,
+    "format_backlog_status": format_backlog_status,
+    "format_slskd_state": format_slskd_state,
+    "format_sync_next_run": format_sync_next_run,
+    "format_short_datetime": format_short_datetime,
+}

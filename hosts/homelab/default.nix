@@ -31,6 +31,7 @@
     searxng.enable = true;
     slskd.enable = true;
     djLibrary.enable = true;
+    crates.enable = true;
   };
 
   # Updates are driven by the weekly stable-nixpkgs GitHub PR + manual `just diff`/`test`/`switch`.

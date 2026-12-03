@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+{% block content %}
+  {% if data.jobs.drain_running %}
+    <div class="banner banner-info">
+      <div>
+        <strong>Ενεργό Drain:</strong> Batch <span class="mono">{{ data.jobs.drain_job.batch_id }}</span> · {{ data.jobs.drain_job.step }}
+      </div>
+      <a class="btn btn-sm btn-primary" href="/downloads">Live Log &rarr;</a>
+    </div>
+  {% elif data.jobs.external_drain_active %}
+    <div class="banner banner-warn">
+      <div>
+        <strong>Εξωτερικό Drain Ενεργό:</strong> Το <span class="mono">.drain.lock</span> κατέχεται από εξωτερική συνεδρία. Οι αλλαγές curation είναι προσωρινά κλειδωμένες.
+      </div>
+      <a class="btn btn-sm" href="/downloads">Προβολή &rarr;</a>
+    </div>
+  {% endif %}
+
+  {% if data.jobs.pipeline_running %}
+    <div class="banner banner-info">
+      <div>
+        <strong>Εργασία σε εξέλιξη:</strong> {{ data.jobs.pipeline_job.batch_id }} — {{ data.jobs.pipeline_job.step }}
+      </div>
+      <span class="muted">Ανανέωση σε λίγο…</span>
+    </div>
+  {% endif %}
+
+  <!-- Unified System Health Strip -->
+  <details class="health-strip {% if health_alert %}is-alert{% endif %}" {% if health_alert %}open{% endif %}>
+    <summary class="health-strip-summary">
+      <div class="health-items">
+        <span class="health-item">
+          <span class="dot {% if data.zfs.brake_tripped or not slskd_ok %}dot-bad{% elif zfs_warn %}dot-warn{% else %}dot-ok{% endif %}"></span>
+        </span>
+        {% for pool in sorted_pools %}
+          {% if not loop.first %}<span class="health-sep">·</span>{% endif %}
+          <span class="health-item {% if pool.level == 'brake' %}text-bad{% elif pool.level == 'warn' %}text-warn{% endif %}"
+                title="zpool {{ pool.name }} ({{ pool.health }}) · Χρήση {{ pool.alloc_h }} / {{ pool.size_h }} · Ελεύθερα {{ pool.free_h }} (όριο 72%)">
+            {{ pool.name }} <strong>{{ pool.capacity_pct }}%</strong>
+          </span>
+        {% else %}
+          <span class="health-item muted">ZFS —</span>
+        {% endfor %}
+
+        <span class="health-sep">·</span>
+        <span class="health-item {% if not slskd_ok %}text-bad{% endif %}" title="{{ data.slskd.state }}">
+          slskd:
+          {% if slskd_ok %}
+            <span>Συνδεδεμένο</span>
+            {% if data.slskd.downloads_summary.active > 0 %}
+              <span class="text-live">({{ data.slskd.downloads_summary.active }} λήψεις)</span>
+            {% endif %}
+          {% elif data.slskd.reachable %}
+            <span>{{ data.slskd.state }}</span>
+          {% else %}
+            <span>Εκτός σύνδεσης</span>
+          {% endif %}
+        </span>
+
+        <span class="health-sep">·</span>
+        <span class="health-item" title="Timer {{ data.sync_timer.timer_active }} · {{ data.sync_timer.next_run or '-' }}">
+          Επόμενο sync: <span>{{ v.format_sync_next_run(data.sync_timer.next_run) }}</span>
+        </span>
+
+        {% if data.backup_window.active %}
+          <span class="health-sep">·</span>
+          <span class="health-item text-warn">Backup window (02:15–08:00)</span>
+        {% endif %}
+      </div>
+
+      <span class="chevron-hint">
+        <span>Λεπτομέρειες</span>
+        <svg class="chevron-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+    </summary>
+
+    <div class="health-strip-body">
+      <div class="grid grid-2">
+        <div>
+          {% for pool in sorted_pools %}
+            <div style="{% if not loop.last %}margin-bottom:12px{% endif %}">
+              <div class="row-flex" style="justify-content:space-between;font-size:12.5px">
+                <span>zpool <strong class="mono">{{ pool.name }}</strong> <span class="muted">· {{ pool.health }}</span></span>
+                <span class="{% if pool.level == 'brake' %}text-bad{% elif pool.level == 'warn' %}text-warn{% else %}text-2{% endif %}">
+                  {{ pool.capacity_pct }}% (όριο 72%)
+                </span>
+              </div>
+              <div class="bar-track bar-lg" title="Κόκκινη γραμμή = 72% όριο ασφαλείας">
+                <div class="brake-marker"></div>
+                <div class="bar-fill {% if pool.level == 'brake' %}bad{% elif pool.level == 'warn' %}warn{% else %}ok{% endif %}" style="width: {{ pool.capacity_pct }}%"></div>
+              </div>
+              <div class="muted" style="font-size:12px">
+                Χρήση {{ pool.alloc_h }} / {{ pool.size_h }} · Ελεύθερα {{ pool.free_h }}
+              </div>
+            </div>
+          {% else %}
+            <div class="muted">Δεν εντοπίστηκαν ZFS pools.</div>
+          {% endfor %}
+        </div>
+
+        <div style="font-size:12.5px;display:flex;flex-direction:column;gap:8px;justify-content:center">
+          <div class="row-flex" style="justify-content:space-between">
+            <span class="muted">slskd</span>
+            <span>{{ data.slskd.state }} · {{ data.slskd.downloads_summary.active }} active / {{ data.slskd.downloads_summary.queued }} queued</span>
+          </div>
+          <div class="row-flex" style="justify-content:space-between">
+            <span class="muted">Εβδομαδιαίος συγχρονισμός</span>
+            <span>{{ data.sync_timer.next_run or '—' }}</span>
+          </div>
+          <div class="row-flex" style="justify-content:space-between">
+            <span class="muted">Παράθυρο backup (02:15–08:00)</span>
+            <span>{% if data.backup_window.active %}Ενεργό{% else %}Ανενεργό ({{ data.backup_window.local_time }}){% endif %}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- 3 Clean KPIs -->
+  <div class="grid grid-3">
+    <div class="card">
+      <div class="card-title">Βιβλιοθήκη</div>
+      <div class="kpi-val">{{ v.format_number(data.library.total_active) }}</div>
+      <div class="kpi-sub">
+        {{ v.format_number(data.library.queued) }} σε ουρά · {{ v.format_number(data.library.needs_review) }} προς έλεγχο
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Ποιότητα FLAC</div>
+      <div class="kpi-val">{{ data.library.flac_pct }}%</div>
+      <div class="bar-track" style="margin-top:10px">
+        <div class="bar-fill ok" style="width: {{ data.library.flac_pct }}%"></div>
+      </div>
+      <div class="kpi-sub">
+        {{ v.format_number(data.library.flac) }} FLAC · {{ v.format_number(data.library.lossy) }} Lossy
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">CoreDJ</div>
+      <div class="kpi-val">{{ v.format_number(data.library.coredj) }}</div>
+      <div class="kpi-sub">
+        {{ v.format_number(data.library.catalog) }} Catalog{% if data.library.pruned > 0 %} · {{ data.library.pruned }} σε καραντίνα{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Batches Table -->
+  <div class="section-head">
+    <h2>Batches Curation</h2>
+    <a class="btn btn-sm btn-primary" href="/crates">+ Νέο Batch</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Batch</th>
+          <th>Κατάσταση</th>
+          <th>Φάκελοι</th>
+          <th class="num">Αφαιρέσεις</th>
+          <th class="num">Προσθήκες</th>
+          <th>Πρόοδος Λήψεων</th>
+          <th class="num"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in data.batches %}
+          {% set bst = v.format_batch_status(b.status) %}
+          {% set bparts = v.format_backlog_parts(b.backlog_counts) %}
+          <tr>
+            <td>
+              <strong>{{ b.batch_id }}</strong>
+              <span class="muted" style="font-size:12px;margin-left:6px">{{ v.format_batch_origin(b.origin) }}</span>
+            </td>
+            <td>
+              <span class="status-inline">
+                <span class="dot dot-{{ bst.tone }}"></span>
+                <span>{{ bst.label }}</span>
+              </span>
+            </td>
+            <td class="text-2" title="{% for cr in b.crates %}{{ v.short_crate_name(cr) }}{% if not loop.last %}, {% endif %}{% endfor %}">
+              {{ b.crates|length }} {% if b.crates|length == 1 %}φάκελος{% else %}φάκελοι{% endif %}
+            </td>
+            <td class="num text-2">{{ b.prune_marked }} / {{ b.prune_total }}</td>
+            <td class="num text-2">{{ b.add_marked }} / {{ b.add_total }}</td>
+            <td class="text-2">
+              {% if bparts %}
+                {% for part in bparts %}
+                  {% if not loop.first %}<span class="muted"> · </span>{% endif %}
+                  <span class="{% if part.tone == 'warn' %}text-warn{% elif part.tone == 'live' %}text-live{% endif %}">{{ part.text }}</span>
+                {% endfor %}
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
+            </td>
+            <td class="num">
+              {% if b.status == 'Draft' %}
+                <a class="btn btn-sm btn-primary" href="/curation?batch={{ b.batch_id }}">Έλεγχος &rarr;</a>
+              {% elif b.status == 'Draining' %}
+                <a class="btn btn-sm" href="/downloads">Παρακολούθηση &rarr;</a>
+              {% else %}
+                <a class="btn btn-sm btn-ghost" href="/curation?batch={{ b.batch_id }}">Προβολή &rarr;</a>
+              {% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="7" class="muted">Δεν υπάρχουν ακόμη batches. Επίλεξε 1–5 φακέλους από τους Καταλόγους για να ξεκινήσεις.</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} · Crates</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Crates</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Κύρια πλοήγηση">
+        <a class="nav-tab {% if active_tab == 'overview' %}active{% endif %}" href="/overview">Επισκόπηση</a>
+        <a class="nav-tab {% if active_tab == 'crates' %}active{% endif %}" href="/crates">Κατάλογοι</a>
+        <a class="nav-tab {% if active_tab == 'curation' %}active{% endif %}" href="/curation">Curation</a>
+        <a class="nav-tab {% if active_tab == 'downloads' %}active{% endif %}" href="/downloads">Downloads &amp; Wishlist</a>
+      </nav>
+
+      <div class="status-pills">
+        {% if zfs.brake_tripped %}
+          <span class="pill-bad">ZFS &ge;72% Brake</span>
+        {% elif zfs.pools %}
+          {% for p in zfs.pools %}
+            {% if p.level == 'warn' %}
+              <span class="pill-warn">{{ p.name }} {{ p.capacity_pct }}%</span>
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+
+        {% if jobs.drain_running %}
+          <a href="/downloads" class="pill-live">
+            <span class="dot dot-live"></span>
+            <span>Drain · {{ jobs.drain_job.batch_id }}</span>
+          </a>
+        {% elif jobs.external_drain_active %}
+          <a href="/downloads" class="pill-warn">Εξωτερικό Drain</a>
+        {% endif %}
+
+        {% if jobs.pipeline_running %}
+          <span class="pill-live">
+            <span class="dot dot-live"></span>
+            <span>{{ jobs.pipeline_job.step }}</span>
+          </span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <div id="global-toast" class="toast" role="status"></div>
+
+  <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <h3 id="modal-title" style="margin:0 0 12px;font-size:16px;font-weight:600">Επιβεβαίωση</h3>
+      <div id="modal-body" style="margin-bottom:14px"></div>
+      <label id="modal-step2-wrap" class="row-flex" style="margin-bottom:16px;cursor:pointer;font-size:13px">
+        <input type="checkbox" id="modal-step2-check">
+        <span>Επιβεβαιώνω την εκτέλεση αυτής της ενέργειας.</span>
+      </label>
+      <div class="row-flex" style="justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Άκυρο</button>
+        <button type="button" class="btn btn-primary" id="modal-confirm-btn">Επιβεβαίωση</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

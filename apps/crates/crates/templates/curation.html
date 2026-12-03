@@ -1,0 +1,491 @@
+{% extends "base.html" %}
+{% block content %}
+  <div class="card" style="margin-bottom:18px">
+    <div class="row-flex" style="justify-content:space-between;gap:16px">
+      <div class="row-flex" style="gap:10px">
+        <select id="batch-selector" class="select" aria-label="Επιλογή Batch">
+          {% for b in batches %}
+            {% set bst = v.format_batch_status(b.status) %}
+            <option value="{{ b.batch_id }}" {% if b.batch_id == selected_id %}selected{% endif %}>
+              {{ b.batch_id }} · {{ bst.label }} ({{ b.prune_marked }} αφαιρ. / {{ b.add_marked }} προσθ.)
+            </option>
+          {% endfor %}
+        </select>
+        {% if detail %}
+          {% set sel_st = v.format_batch_status(selected_status) %}
+          <span class="status-inline">
+            <span class="dot dot-{{ sel_st.tone }}"></span>
+            <span>{{ sel_st.label }}</span>
+          </span>
+          <span class="muted">·</span>
+          <span class="muted" style="font-size:12.5px">{{ v.format_batch_origin(detail.origin) }}</span>
+        {% endif %}
+      </div>
+
+      {% if detail %}
+        <div class="row-flex">
+          {% if selected_status == 'Draft' %}
+            <button id="btn-dry-run" class="btn" type="button">Προεπισκόπηση</button>
+            <button id="btn-execute" class="btn btn-primary" type="button">Έγκριση &amp; Εκτέλεση</button>
+          {% elif selected_status == 'Draining' %}
+            <a class="btn btn-primary" href="/downloads">Παρακολούθηση Λήψεων &rarr;</a>
+            {% if detail.undo.restorable > 0 %}
+              <button id="btn-undo" class="btn btn-ghost btn-sm" type="button" title="Καραντίνα έως {{ v.format_short_datetime(detail.undo.quarantine_until, True) }}">
+                Undo ({{ detail.undo.restorable }})
+              </button>
+            {% endif %}
+          {% else %}
+            <span class="status-inline text-ok" style="font-size:13px">
+              <span>&#10003; {{ v.format_batch_status(selected_status).label }}</span>
+            </span>
+            {% if detail.undo.restorable > 0 %}
+              <button id="btn-undo" class="btn btn-ghost btn-sm" type="button" title="Επαναφορά από καραντίνα (διαθέσιμο έως {{ v.format_short_datetime(detail.undo.quarantine_until, True) }})">
+                Undo ({{ detail.undo.restorable }})
+              </button>
+            {% endif %}
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+
+    {% if detail and detail.crates %}
+      <div class="muted" style="font-size:12.5px;margin-top:10px">
+        {% for cr in detail.crates %}
+          {% if not loop.first %} · {% endif %}
+          <span title="{{ cr }}">{{ v.short_crate_name(cr) }}</span>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    {% if detail and detail.summary_md %}
+      <details style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer;font-size:12.5px">Σύνοψη &amp; σημειώσεις batch</summary>
+        <pre class="log-box" style="max-height:240px">{{ detail.summary_md }}</pre>
+      </details>
+    {% endif %}
+  </div>
+
+  {% if not detail %}
+    <div class="card">
+      <p class="muted" style="margin:0">Δεν υπάρχει επιλεγμένο batch. Πήγαινε στους <a href="/crates">Καταλόγους</a> και επίλεξε 1–5 φακέλους.</p>
+    </div>
+  {% else %}
+    <div class="subtabs">
+      <button type="button" class="subtab {% if sub_tab == 'prune' %}active{% endif %}" data-sub="prune">
+        Αφαιρέσεις (<span id="hdr-prune-marked">{{ detail.prune_marked }}</span> / {{ detail.prune_total }})
+      </button>
+      <button type="button" class="subtab {% if sub_tab == 'add' %}active{% endif %}" data-sub="add">
+        Προσθήκες (<span id="hdr-add-marked">{{ detail.add_marked }}</span> / {{ detail.add_total }})
+      </button>
+    </div>
+
+    <!-- SUB-TAB PRUNE -->
+    <section id="panel-prune" class="{% if sub_tab != 'prune' %}hidden{% endif %}">
+      <div class="row-flex" style="justify-content:space-between;margin-bottom:12px">
+        <div class="row-flex">
+          <input id="prune-filter-q" class="input" type="search" placeholder="Φίλτρο καλλιτέχνη, τίτλου ή λόγου…" style="min-width:240px">
+          <select id="prune-filter-dec" class="select">
+            <option value="">Όλες οι αποφάσεις</option>
+            <option value="PRUNE">Μόνο Αφαίρεση</option>
+            <option value="KEEP">Μόνο Κρατάω</option>
+          </select>
+        </div>
+        <span class="muted" style="font-size:12.5px">
+          {{ detail.coredj_count }} προστατευμένα CoreDJ · 30ήμερη καραντίνα
+        </span>
+      </div>
+
+      <details style="margin-bottom:14px">
+        <summary class="text-2" style="cursor:pointer;font-size:12.5px;margin-bottom:8px">
+          Μαζική αλλαγή ανά καλλιτέχνη ({{ detail.artist_groups|length }})
+        </summary>
+        <div class="table-wrap" style="max-height:280px;overflow:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Καλλιτέχνης</th>
+                <th>Φάκελος</th>
+                <th class="num">Σύνολο</th>
+                <th class="num">Κρατάω</th>
+                <th class="num">Αφαίρεση</th>
+                <th class="num">Μαζική ενέργεια</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for g in detail.artist_groups %}
+                <tr>
+                  <td><strong>{{ g.artist }}</strong></td>
+                  <td class="text-2" title="{{ g.crate_rel }}">{{ v.short_crate_name(g.crate_rel) }}</td>
+                  <td class="num">{{ g.total }}</td>
+                  <td class="num text-2">{{ g.coredj + g.catalog_keep }}</td>
+                  <td class="num {% if g.catalog_prune > 0 %}text-bad{% else %}muted{% endif %}">{{ g.catalog_prune }}</td>
+                  <td class="num">
+                    {% if (g.total - g.coredj) > 0 %}
+                      <button type="button" class="btn btn-sm artist-bulk-btn"
+                              data-crate="{{ g.crate_rel }}" data-artist="{{ g.artist }}" data-dec="KEEP">Όλα Κρατάω</button>
+                      <button type="button" class="btn btn-sm btn-danger artist-bulk-btn"
+                              data-crate="{{ g.crate_rel }}" data-artist="{{ g.artist }}" data-dec="PRUNE">Αφαίρεση Catalog</button>
+                    {% else %}
+                      <span class="muted" style="font-size:12px">Μόνο CoreDJ</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+
+      <div class="table-wrap">
+        <table class="curation-table">
+          <thead>
+            <tr>
+              <th>Απόφαση</th>
+              <th>Καλλιτέχνης</th>
+              <th>Τίτλος</th>
+              <th>Ποιότητα</th>
+              <th class="num">Διάρκεια</th>
+              <th>Λόγος</th>
+              <th>Φάκελος</th>
+            </tr>
+          </thead>
+          <tbody id="prune-tbody">
+            {% for r in detail.prune_rows %}
+              {% set dec = r.decision.upper() %}
+              {% set is_core = (r.tier == 'CoreDJ') %}
+              {% set reason_label = v.format_prune_reason(r.reason) %}
+              <tr class="{% if dec == 'PRUNE' %}is-prune{% endif %}"
+                  data-dec="{{ dec }}"
+                  data-search="{{ (r.artist ~ ' ' ~ r.title ~ ' ' ~ r.reason ~ ' ' ~ reason_label)|lower }}">
+                <td>
+                  <button type="button"
+                          class="toggle-btn toggle-prune-btn {% if dec == 'PRUNE' %}is-prune{% else %}is-keep{% endif %}"
+                          data-tid="{{ r.track_id }}"
+                          data-dec="{{ dec }}"
+                          {% if is_core %}disabled title="Προστατευμένο CoreDJ"{% endif %}>
+                    {% if is_core %}
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.4"/>
+                        <path d="M5.5 7V5a2.5 2.5 0 015 0v2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                      </svg>
+                    {% endif %}
+                    <span>{% if dec == 'PRUNE' %}Αφαίρεση{% else %}Κρατάω{% endif %}</span>
+                  </button>
+                </td>
+                <td>
+                  <strong>{{ r.artist }}</strong>
+                  {% if r.art_cnt|int > 1 %}<span class="muted" style="font-size:12px"> &times;{{ r.art_cnt }}</span>{% endif %}
+                  {% if is_core %}<span class="tag" style="margin-left:6px">CoreDJ</span>{% endif %}
+                </td>
+                <td>{{ r.title }}</td>
+                <td class="{% if r.quality == 'FLAC' %}text-2{% else %}muted{% endif %}">{{ r.quality }}</td>
+                <td class="num text-2">{{ v.format_duration(r.dur) }}</td>
+                <td class="text-2" title="{{ r.reason }}">{{ reason_label }}</td>
+                <td class="muted" title="{{ r.crate_rel }}">{{ v.short_crate_name(r.crate_rel) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SUB-TAB ADD -->
+    <section id="panel-add" class="{% if sub_tab != 'add' %}hidden{% endif %}">
+      <div class="row-flex" style="justify-content:space-between;margin-bottom:12px">
+        <div class="row-flex">
+          <input id="add-filter-q" class="input" type="search" placeholder="Φίλτρο πρότασης…" style="min-width:240px">
+          <select id="add-filter-dec" class="select">
+            <option value="">Όλες οι αποφάσεις</option>
+            <option value="ADD">Μόνο Προσθήκη</option>
+            <option value="SKIP">Μόνο Παράλειψη</option>
+          </select>
+        </div>
+        <span class="muted" style="font-size:12.5px">Αυτόματα απορριφθέντα: {{ detail.rejected_rows|length }}</span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="curation-table">
+          <thead>
+            <tr>
+              <th>Απόφαση</th>
+              <th>Καλλιτέχνης</th>
+              <th>Τίτλος</th>
+              <th>Άλμπουμ</th>
+              <th>Σημείωση</th>
+              <th>Φάκελος</th>
+            </tr>
+          </thead>
+          <tbody id="add-tbody">
+            {% for r in detail.add_rows %}
+              {% set dec = r.decision.upper() %}
+              <tr data-dec="{{ dec }}" data-search="{{ (r.artist ~ ' ' ~ r.title ~ ' ' ~ r.why ~ ' ' ~ (r.sources or ''))|lower }}">
+                <td>
+                  <button type="button"
+                          class="toggle-btn toggle-add-btn {% if dec == 'ADD' %}is-add{% else %}is-skip{% endif %}"
+                          data-idx="{{ loop.index0 }}"
+                          data-dec="{{ dec }}">
+                    {% if dec == 'ADD' %}Προσθήκη{% else %}Παράλειψη{% endif %}
+                  </button>
+                </td>
+                <td><strong>{{ r.artist }}</strong></td>
+                <td>{{ r.title }}</td>
+                <td class="text-2">{{ r.mb_album_year or '—' }}</td>
+                <td class="text-2">
+                  <div>{{ r.why }}</div>
+                  {% if r.sources or r.score %}
+                    <div class="muted" style="font-size:11.5px">
+                      {% if r.sources %}{{ r.sources }}{% endif %}{% if r.sources and r.score %} · {% endif %}{% if r.score %}Score {{ r.score }}{% endif %}
+                    </div>
+                  {% endif %}
+                  {% if r.verify != 'MB_OK' or r.route_check != 'OK' %}
+                    <div style="margin-top:4px">
+                      {% if r.verify != 'MB_OK' %}<span class="pill-warn">{{ r.verify }}</span>{% endif %}
+                      {% if r.route_check != 'OK' %}<span class="pill-warn">{{ r.route_check }}</span>{% endif %}
+                    </div>
+                  {% endif %}
+                </td>
+                <td class="muted" title="{{ r.target_crate }}">{{ v.short_crate_name(r.target_crate) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if detail.rejected_rows %}
+        <details style="margin-top:14px">
+          <summary class="muted" style="cursor:pointer;font-size:12.5px">Αυτόματα απορριφθέντα ({{ detail.rejected_rows|length }})</summary>
+          <div class="table-wrap" style="margin-top:8px">
+            <table>
+              <thead><tr><th>Λόγος</th><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Λεπτομέρεια</th></tr></thead>
+              <tbody>
+                {% for r in detail.rejected_rows %}
+                  <tr>
+                    <td class="text-2" title="{{ r.reason }}">{{ v.format_rejected_reason(r.reason) }}</td>
+                    <td>{{ r.artist }}</td>
+                    <td>{{ r.title }}</td>
+                    <td class="muted mono">{{ r.detail }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const { escapeHtml, api, toast, openConfirm, pollJobsUntilIdle } = window.CratesUI;
+  const batchId = {{ selected_id|tojson }};
+
+  const sel = document.getElementById("batch-selector");
+  if (sel) {
+    sel.onchange = () => { window.location.href = `/curation?batch=${encodeURIComponent(sel.value)}`; };
+  }
+
+  // Sub-tabs
+  document.querySelectorAll(".subtab").forEach(btn => {
+    btn.onclick = () => {
+      const sub = btn.dataset.sub;
+      document.querySelectorAll(".subtab").forEach(b => b.classList.toggle("active", b.dataset.sub === sub));
+      document.getElementById("panel-prune").classList.toggle("hidden", sub !== "prune");
+      document.getElementById("panel-add").classList.toggle("hidden", sub !== "add");
+    };
+  });
+
+  // Table filtering
+  function bindFilter(qId, decId, tbodyId) {
+    const q = document.getElementById(qId);
+    const d = document.getElementById(decId);
+    const tb = document.getElementById(tbodyId);
+    if (!q || !d || !tb) return;
+    const apply = () => {
+      const qv = q.value.trim().toLowerCase();
+      const dv = d.value;
+      tb.querySelectorAll("tr").forEach(tr => {
+        const okQ = !qv || (tr.dataset.search || "").includes(qv);
+        const okD = !dv || tr.dataset.dec === dv;
+        tr.classList.toggle("hidden", !(okQ && okD));
+      });
+    };
+    q.addEventListener("input", apply);
+    d.addEventListener("change", apply);
+  }
+  bindFilter("prune-filter-q", "prune-filter-dec", "prune-tbody");
+  bindFilter("add-filter-q", "add-filter-dec", "add-tbody");
+
+  // Single PRUNE/KEEP toggle
+  document.querySelectorAll(".toggle-prune-btn").forEach(btn => {
+    btn.onclick = async () => {
+      const next = btn.dataset.dec === "PRUNE" ? "KEEP" : "PRUNE";
+      try {
+        const res = await api(`/api/batches/${encodeURIComponent(batchId)}/prune`, {
+          method: "POST",
+          body: JSON.stringify({ updates: [{ track_id: btn.dataset.tid, decision: next }] }),
+        });
+        btn.dataset.dec = next;
+        const label = next === "PRUNE" ? "Αφαίρεση" : "Κρατάω";
+        const span = btn.querySelector("span");
+        if (span) span.textContent = label;
+        else btn.textContent = label;
+        btn.className = `toggle-btn toggle-prune-btn ${next === "PRUNE" ? "is-prune" : "is-keep"}`;
+        const tr = btn.closest("tr");
+        if (tr) {
+          tr.dataset.dec = next;
+          tr.classList.toggle("is-prune", next === "PRUNE");
+        }
+        document.getElementById("hdr-prune-marked").textContent = res.prune_marked;
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  });
+
+  // Bulk artist toggle
+  document.querySelectorAll(".artist-bulk-btn").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const res = await api(`/api/batches/${encodeURIComponent(batchId)}/prune-artist`, {
+          method: "POST",
+          body: JSON.stringify({ crate_rel: btn.dataset.crate, artist: btn.dataset.artist, decision: btn.dataset.dec }),
+        });
+        const decLabel = btn.dataset.dec === "PRUNE" ? "Αφαίρεση" : "Κρατάω";
+        toast(`Ενημερώθηκαν ${res.changed} κομμάτια (${btn.dataset.artist} → ${decLabel}).`);
+        window.location.reload();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  });
+
+  // Single ADD/SKIP toggle
+  document.querySelectorAll(".toggle-add-btn").forEach(btn => {
+    btn.onclick = async () => {
+      const next = btn.dataset.dec === "ADD" ? "SKIP" : "ADD";
+      try {
+        const res = await api(`/api/batches/${encodeURIComponent(batchId)}/add`, {
+          method: "POST",
+          body: JSON.stringify({ updates: [{ index: parseInt(btn.dataset.idx, 10), decision: next }] }),
+        });
+        btn.dataset.dec = next;
+        btn.textContent = next === "ADD" ? "Προσθήκη" : "Παράλειψη";
+        btn.className = `toggle-btn toggle-add-btn ${next === "ADD" ? "is-add" : "is-skip"}`;
+        btn.closest("tr").dataset.dec = next;
+        document.getElementById("hdr-add-marked").textContent = res.add_marked;
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  });
+
+  // Dry-Run Preview
+  const dryBtn = document.getElementById("btn-dry-run");
+  if (dryBtn) {
+    dryBtn.onclick = async () => {
+      try {
+        const res = await api(`/api/batches/${encodeURIComponent(batchId)}/dry-run`, { method: "POST" });
+        openConfirm({
+          title: `Προεπισκόπηση · ${escapeHtml(batchId)}`,
+          bodyHtml: `<pre class="log-box">${escapeHtml(res.output)}</pre>`,
+          confirmLabel: "Κλείσιμο",
+          requireStep2: false,
+          onConfirm: () => {},
+        });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  }
+
+  // Execute (2-step confirmation with Full vs Prune-Only)
+  const execBtn = document.getElementById("btn-execute");
+  if (execBtn) {
+    execBtn.onclick = async () => {
+      try {
+        const preview = await api(`/api/batches/${encodeURIComponent(batchId)}/dry-run`, { method: "POST" });
+        openConfirm({
+          title: `Έγκριση & Εκτέλεση · ${escapeHtml(batchId)}`,
+          bodyHtml: `
+            <pre class="log-box" style="margin-bottom:12px">${escapeHtml(preview.output)}</pre>
+            <div style="display:flex;flex-direction:column;gap:8px;font-size:13px">
+              <label class="row-flex" style="cursor:pointer">
+                <input type="radio" name="exec-mode" value="full" checked>
+                <span><strong>Πλήρης εκτέλεση:</strong> Αφαίρεση σε καραντίνα + προσθήκη στο backlog + αυτόματο <code>drain</code></span>
+              </label>
+              <label class="row-flex" style="cursor:pointer">
+                <input type="radio" name="exec-mode" value="prune_only">
+                <span><strong>Μόνο αφαιρέσεις:</strong> Καθαρισμός χώρου τώρα, χωρίς εκκίνηση λήψεων</span>
+              </label>
+              <label class="row-flex" style="cursor:pointer;margin-left:22px">
+                <input type="checkbox" id="exec-lossless-only">
+                <span class="muted">Μόνο FLAC στις λήψεις (χωρίς fallback σε MP3)</span>
+              </label>
+            </div>
+          `,
+          confirmLabel: "Εκτέλεση",
+          danger: true,
+          requireStep2: true,
+          onConfirm: async () => {
+            const mode = document.querySelector('input[name="exec-mode"]:checked')?.value || "full";
+            const losslessOnly = Boolean(document.getElementById("exec-lossless-only")?.checked);
+            try {
+              await api(`/api/batches/${encodeURIComponent(batchId)}/execute`, {
+                method: "POST",
+                body: JSON.stringify({
+                  prune_only: mode === "prune_only",
+                  start_drain_after: mode === "full",
+                  lossless_only: losslessOnly,
+                }),
+              });
+              toast(`Εκτελείται το batch ${batchId}…`);
+              pollJobsUntilIdle((st) => {
+                if (st.pipeline_job && st.pipeline_job.status === "failed") {
+                  toast(`Αποτυχία: ${st.pipeline_job.error}`, true);
+                } else {
+                  window.location.href = mode === "full" ? "/downloads" : `/curation?batch=${encodeURIComponent(batchId)}`;
+                }
+              });
+            } catch (err) {
+              toast(err.message, true);
+            }
+          },
+        });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  }
+
+  // Undo
+  const undoBtn = document.getElementById("btn-undo");
+  if (undoBtn) {
+    undoBtn.onclick = async () => {
+      try {
+        const preview = await api(`/api/batches/${encodeURIComponent(batchId)}/dry-run?kind=undo`, { method: "POST" });
+        openConfirm({
+          title: `Επαναφορά Batch · ${escapeHtml(batchId)}`,
+          bodyHtml: `<p>Επαναφορά όλων των αφαιρεθέντων κομματιών από την καραντίνα στους αρχικούς φακέλους &amp; στη βάση:</p><pre class="log-box">${escapeHtml(preview.output)}</pre>`,
+          confirmLabel: "Επαναφορά",
+          danger: true,
+          requireStep2: true,
+          onConfirm: async () => {
+            try {
+              await api(`/api/batches/${encodeURIComponent(batchId)}/undo`, { method: "POST" });
+              toast(`Ξεκίνησε η επαναφορά για το ${batchId}…`);
+              pollJobsUntilIdle(() => window.location.reload());
+            } catch (err) {
+              toast(err.message, true);
+            }
+          },
+        });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  }
+})();
+</script>
+{% endblock %}

@@ -10,6 +10,7 @@ let
   svcCfg = cfg.djLibrary;
   audioRoot = "/mnt/nas-data/Giannis/Library/Audio";
   managerScript = "${audioRoot}/_tools/dj_manager.py";
+  curateScript = "${audioRoot}/_tools/dj_curate.py";
 
   flacDetective = pkgs.python3Packages.buildPythonPackage {
     pname = "flac-detective";
@@ -63,14 +64,46 @@ let
     fi
     exec ${djPython}/bin/python3 "${managerScript}" "$@"
   '';
+
+  djCurate = pkgs.writeShellScriptBin "dj-curate" ''
+    export PATH="/run/wrappers/bin:${lib.makeBinPath djPackages}:/run/current-system/sw/bin:$PATH"
+    if [ ! -f "${curateScript}" ]; then
+      echo "dj_curate.py not found at ${curateScript}" >&2
+      exit 1
+    fi
+    exec ${djPython}/bin/python3 "${curateScript}" "$@"
+  '';
+
+  djSyncGuarded = pkgs.writeShellScript "dj-sync-guarded" ''
+    set -euo pipefail
+    mkdir -p "${audioRoot}/_tools"
+    exec 9>"${audioRoot}/_tools/.drain.lock"
+    exec 8>"${audioRoot}/_tools/.pipeline.lock"
+    if ! ${pkgs.util-linux}/bin/flock -n 9 || ! ${pkgs.util-linux}/bin/flock -n 8; then
+      echo "[dj-sync] Deferred: active curation or drain job holds lock." >&2
+      exit 0
+    fi
+    exec ${djSync}/bin/dj-sync sync --limit 120
+  '';
 in
 {
   options.homelab.djLibrary = {
     enable = lib.mkEnableOption "Automated DJ music library sync timer and dj-sync CLI";
+
+    curatePackage = lib.mkOption {
+      type = lib.types.package;
+      internal = true;
+      description = "Internal dj-curate wrapper package with full djPackages PATH.";
+    };
   };
 
   config = lib.mkIf (cfg.enable && svcCfg.enable) {
-    environment.systemPackages = [ djSync ];
+    homelab.djLibrary.curatePackage = djCurate;
+
+    environment.systemPackages = [
+      djSync
+      djCurate
+    ];
 
     systemd.services.dj-library-sync = {
       description = "DJ Music Library Sync (_Inbox, wishlist.md, queued tracks)";
@@ -90,7 +123,7 @@ in
         Group = "users";
         UMask = "0022";
         # Deliberately omit NoNewPrivileges so sudo -n can read root-only secrets when needed
-        ExecStart = "${djSync}/bin/dj-sync sync --limit 120";
+        ExecStart = "${djSyncGuarded}";
         Nice = 10;
         IOSchedulingClass = "idle";
         Environment = [ "PYTHONUNBUFFERED=1" ];

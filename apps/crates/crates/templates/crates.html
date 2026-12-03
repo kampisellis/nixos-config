@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+{% block content %}
+  <!-- Compact Track Search -->
+  <div class="card" style="margin-bottom:20px">
+    <div class="row-flex" style="justify-content:space-between">
+      <div class="row-flex" style="flex:1;min-width:260px">
+        <input id="track-search-q" class="input" type="search" placeholder="Αναζήτηση καλλιτέχνη, τίτλου ή άλμπουμ…" value="{{ initial_q }}" style="flex:1;min-width:220px">
+        <select id="track-search-crate" class="select" style="max-width:280px">
+          <option value="">Όλοι οι φάκελοι ({{ crates|length }})</option>
+          {% for grp in crate_groups %}
+            <optgroup label="{{ grp.title }}">
+              {% for c in grp.crates %}
+                <option value="{{ c.crate_rel }}" {% if initial_crate == c.crate_rel %}selected{% endif %}>{{ c.short_name }} ({{ c.total }})</option>
+              {% endfor %}
+            </optgroup>
+          {% endfor %}
+        </select>
+        <select id="track-search-quality" class="select">
+          <option value="">Όλες οι ποιότητες</option>
+          <option value="FLAC">Μόνο FLAC</option>
+          <option value="LOSSY">Μόνο Lossy</option>
+        </select>
+        <button id="track-search-btn" class="btn" type="button">Αναζήτηση</button>
+      </div>
+    </div>
+
+    <div id="track-results-wrap" class="hidden" style="margin-top:14px">
+      <div class="row-flex" style="justify-content:space-between;margin-bottom:8px">
+        <span id="track-results-meta" class="text-2" style="font-size:12.5px"></span>
+        <button id="track-results-close" class="btn btn-sm btn-ghost" type="button">Κλείσιμο</button>
+      </div>
+      <div class="table-wrap" style="max-height:360px;overflow:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Καλλιτέχνης</th>
+              <th>Τίτλος</th>
+              <th>Φάκελος</th>
+              <th>Ποιότητα</th>
+              <th class="num">Διάρκεια</th>
+              <th>Άλμπουμ</th>
+            </tr>
+          </thead>
+          <tbody id="track-results-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Single Aligned Grouped Table of Crates -->
+  <div class="section-head" style="margin-top:0">
+    <h2>Κατάλογοι ({{ crates|length }})</h2>
+    <span class="muted" style="font-size:12.5px">Επίλεξε 1–5 φακέλους για batch curation · κλικ σε γραμμή για προβολή κομματιών</span>
+  </div>
+
+  <div class="table-wrap">
+    <table class="crate-table">
+      <thead>
+        <tr>
+          <th class="col-check"></th>
+          <th>Φάκελος</th>
+          <th class="num">Κομμάτια</th>
+          <th>% FLAC</th>
+          <th>Ενδείξεις</th>
+          <th class="col-chevron"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for grp in crate_groups %}
+          <tr class="crate-group-row">
+            <td colspan="6">
+              <div class="crate-group-inner">
+                <span>{{ grp.title }}</span>
+                <span class="muted" style="font-weight:400">{{ grp.crates|length }} φάκελοι · {{ v.format_number(grp.total_tracks) }} κομμάτια</span>
+              </div>
+            </td>
+          </tr>
+          {% for c in grp.crates %}
+            <tr class="crate-row {% if c.locked %}locked{% endif %}" data-crate="{{ c.crate_rel }}">
+              <td class="col-check">
+                {% if not c.locked %}
+                  <input type="checkbox" class="batch-crate-chk" value="{{ c.crate_rel }}" aria-label="Επιλογή {{ c.short_name }}">
+                {% else %}
+                  <span class="lock-icon" title="Κλειδωμένος φάκελος (Tier C) — μόνο προβολή">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.3"/>
+                      <path d="M5.5 7V5a2.5 2.5 0 015 0v2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+                    </svg>
+                  </span>
+                {% endif %}
+              </td>
+              <td>
+                <span class="crate-name" title="{{ c.crate_rel }}">{{ c.short_name }}</span>
+              </td>
+              <td class="num" title="CoreDJ: {{ c.coredj }} · Καλλιτέχνες: {{ c.artists }}">
+                {{ v.format_number(c.total) }}
+              </td>
+              <td>
+                <div class="flac-cell" title="FLAC {{ c.flac }} / {{ c.total }}">
+                  <div class="bar-track">
+                    <div class="bar-fill ok" style="width: {{ c.flac_pct }}%"></div>
+                  </div>
+                  <span class="flac-pct-val">{{ c.flac_pct|round(0)|int }}%</span>
+                </div>
+              </td>
+              <td>
+                {% if c.bloat_artists > 0 %}
+                  <span class="flag-warn" title="{{ c.bloat_artists }} καλλιτέχνες με bloat ({{ c.bloat_tracks }} κομμάτια)">{{ c.bloat_artists }} bloat</span>
+                {% endif %}
+                {% if c.noise_or_short > 0 %}
+                  <span class="flag-bad" title="{{ c.noise_or_short }} μικρά ή noise κομμάτια">{{ c.noise_or_short }} noise</span>
+                {% endif %}
+              </td>
+              <td class="col-chevron">&rsaquo;</td>
+            </tr>
+          {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Sticky Floating Action Bar -->
+  <div id="batch-floating-bar" class="floating-bar hidden">
+    <span id="batch-sel-count" style="font-weight:600"></span>
+    <span class="muted">·</span>
+    <input id="new-batch-id" class="input" type="text" value="{{ suggested_batch }}" style="width:76px" title="Batch ID" aria-label="Batch ID">
+    <label class="row-flex" style="font-size:12.5px;color:var(--text-2)" title="Μέγιστες προτάσεις Add ανά φάκελο">
+      <span>Top</span>
+      <input id="new-batch-top" class="input" type="number" min="20" max="250" value="100" style="width:66px">
+    </label>
+    <button id="create-batch-btn" type="button" class="btn btn-primary">Δημιουργία Προτάσεων (Batch) &rarr;</button>
+    <button id="clear-batch-sel-btn" type="button" class="btn btn-sm btn-ghost">Καθαρισμός</button>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const { escapeHtml, formatDuration, shortCrateName, api, toast, openConfirm, pollJobsUntilIdle } = window.CratesUI;
+  const qEl = document.getElementById("track-search-q");
+  const cEl = document.getElementById("track-search-crate");
+  const qualEl = document.getElementById("track-search-quality");
+  const wrap = document.getElementById("track-results-wrap");
+  const body = document.getElementById("track-results-body");
+  const meta = document.getElementById("track-results-meta");
+
+  async function runSearch() {
+    const params = new URLSearchParams({
+      q: qEl.value.trim(),
+      crate_rel: cEl.value,
+      quality: qualEl.value,
+      limit: "120",
+    });
+    const data = await api(`/api/tracks?${params.toString()}`);
+    wrap.classList.remove("hidden");
+    const crateLabel = cEl.value ? ` · ${shortCrateName(cEl.value)}` : "";
+    meta.textContent = `${data.items.length} από ${data.total} κομμάτια${crateLabel}`;
+    body.innerHTML = "";
+    for (const tr of data.items) {
+      const row = document.createElement("tr");
+      const coreTag = tr.tier === "CoreDJ" ? ` <span class="tag" style="margin-left:6px">CoreDJ</span>` : "";
+      row.innerHTML = `
+        <td><strong>${escapeHtml(tr.artist)}</strong>${coreTag}</td>
+        <td>${escapeHtml(tr.title)}</td>
+        <td class="text-2" title="${escapeHtml(tr.crate_rel)}">${escapeHtml(shortCrateName(tr.crate_rel))}</td>
+        <td class="${tr.quality === 'FLAC' ? '' : 'muted'}">${escapeHtml(tr.quality || '—')}</td>
+        <td class="num text-2">${escapeHtml(formatDuration(tr.duration_sec))}</td>
+        <td class="muted">${escapeHtml(tr.mb_album || '')}</td>
+      `;
+      body.appendChild(row);
+    }
+    wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  document.getElementById("track-search-btn").onclick = runSearch;
+  document.getElementById("track-results-close").onclick = () => wrap.classList.add("hidden");
+  qEl.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+
+  document.querySelectorAll(".crate-row").forEach(row => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".col-check") || e.target.matches("input")) return;
+      cEl.value = row.dataset.crate;
+      qEl.value = "";
+      runSearch();
+    });
+  });
+
+  if (qEl.value || cEl.value) {
+    runSearch();
+  }
+
+  // Batch builder (1..5 Tier A/B crates)
+  const checks = Array.from(document.querySelectorAll(".batch-crate-chk"));
+  const bar = document.getElementById("batch-floating-bar");
+  const cntEl = document.getElementById("batch-sel-count");
+
+  function syncSelection() {
+    const selected = checks.filter(ch => ch.checked).map(ch => ch.value);
+    checks.forEach(ch => {
+      const row = ch.closest(".crate-row");
+      if (row) row.classList.toggle("selected", ch.checked);
+      if (!ch.checked) ch.disabled = selected.length >= 5;
+    });
+    if (selected.length > 0) {
+      bar.classList.remove("hidden");
+      cntEl.textContent = selected.length === 1
+        ? "Επιλέχθηκε 1 φάκελος"
+        : `Επιλέχθηκαν ${selected.length} φάκελοι`;
+    } else {
+      bar.classList.add("hidden");
+    }
+  }
+
+  checks.forEach(ch => ch.addEventListener("change", syncSelection));
+  document.getElementById("clear-batch-sel-btn").onclick = () => {
+    checks.forEach(ch => { ch.checked = false; ch.disabled = false; });
+    syncSelection();
+  };
+
+  document.getElementById("create-batch-btn").onclick = () => {
+    const selected = checks.filter(ch => ch.checked).map(ch => ch.value);
+    const batchId = document.getElementById("new-batch-id").value.trim();
+    const topN = parseInt(document.getElementById("new-batch-top").value || "100", 10);
+    if (selected.length < 1 || selected.length > 5) {
+      toast("Επίλεξε από 1 έως 5 φακέλους.", true);
+      return;
+    }
+    openConfirm({
+      title: `Δημιουργία Batch ${batchId}`,
+      bodyHtml: `<p>Θα παραχθούν προτάσεις αφαίρεσης και προσθήκης για:</p><ul>${selected.map(c => `<li>${escapeHtml(shortCrateName(c))}</li>`).join("")}</ul><p class="muted">Δεν γίνονται αλλαγές στη βιβλιοθήκη σε αυτό το στάδιο.</p>`,
+      confirmLabel: "Δημιουργία Προτάσεων",
+      requireStep2: false,
+      onConfirm: async () => {
+        try {
+          const res = await api("/api/batches/create", {
+            method: "POST",
+            body: JSON.stringify({ crates: selected, batch_id: batchId, top_n: topN }),
+          });
+          toast(`Ξεκίνησε η δημιουργία του ${res.job.batch_id}. Θα ανοίξει αυτόματα στο Curation μόλις ολοκληρωθεί.`);
+          pollJobsUntilIdle((st) => {
+            if (st.pipeline_job && st.pipeline_job.status === "failed") {
+              toast(`Αποτυχία: ${st.pipeline_job.error}`, true);
+            } else {
+              window.location.href = `/curation?batch=${encodeURIComponent(batchId)}`;
+            }
+          });
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    });
+  };
+})();
+</script>
+{% endblock %}

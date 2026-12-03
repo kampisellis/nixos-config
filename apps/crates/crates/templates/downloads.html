@@ -1,0 +1,466 @@
+{% extends "base.html" %}
+{% block content %}
+  {% if data.jobs.external_drain_active %}
+    <div class="banner banner-warn">
+      <div>
+        <strong>Εξωτερικό Drain Ενεργό:</strong> Το <span class="mono">.drain.lock</span> κατέχεται από εξωτερική συνεδρία. Παρακολούθηση live στο <span class="mono">drain.log</span> παρακάτω.
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="grid grid-2" style="margin-bottom:16px">
+    <!-- Drain Control Card -->
+    <div class="card">
+      <div class="row-flex" style="justify-content:space-between;margin-bottom:10px">
+        <div class="card-title" style="margin:0">Διαχείριση Λήψεων (Drain)</div>
+        {% if data.jobs.drain_running %}
+          <span class="pill-live"><span class="dot dot-live"></span><span>Ενεργό · {{ data.jobs.drain_job.batch_id }}</span></span>
+        {% elif data.jobs.external_drain_active %}
+          <span class="pill-warn">Ενεργό (Εξωτερικό)</span>
+        {% else %}
+          <span class="muted" style="font-size:12px">Ανενεργό</span>
+        {% endif %}
+      </div>
+
+      {% set bl_parts = v.format_backlog_parts(data.backlog_counts) %}
+      <div style="font-size:13px;color:var(--text-2);margin-bottom:14px">
+        {% if bl_parts %}
+          {% for part in bl_parts %}
+            {% if not loop.first %}<span class="muted"> · </span>{% endif %}
+            <span class="{% if part.tone == 'warn' %}text-warn{% elif part.tone == 'live' %}text-live{% endif %}">{{ part.text }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="muted">Κανένα στοιχείο στο backlog</span>
+        {% endif %}
+      </div>
+
+      <div class="row-flex">
+        <select id="drain-batch-sel" class="select">
+          <option value="">Όλα τα batches</option>
+          {% for bid in data.batch_ids %}
+            <option value="{{ bid }}">{{ bid }}</option>
+          {% endfor %}
+        </select>
+        <label class="row-flex" style="font-size:12.5px;cursor:pointer;color:var(--text-2)">
+          <input type="checkbox" id="drain-lossless-chk">
+          <span>Μόνο FLAC</span>
+        </label>
+        <button id="btn-drain-start" type="button" class="btn btn-primary"
+                {% if data.jobs.drain_locked %}disabled{% endif %}>
+          Εκκίνηση Drain
+        </button>
+        <button id="btn-drain-pause" type="button" class="btn"
+                {% if not data.jobs.drain_running %}disabled{% endif %}>
+          Παύση
+        </button>
+      </div>
+    </div>
+
+    <!-- Add to Wishlist Card -->
+    <div class="card">
+      <div class="card-title">Προσθήκη στο Wishlist</div>
+      <div class="row-flex" style="margin-bottom:8px">
+        <input id="wl-artist" class="input" type="text" placeholder="Καλλιτέχνης" style="flex:1;min-width:140px">
+        <input id="wl-title" class="input" type="text" placeholder="Τίτλος" style="flex:1;min-width:140px">
+      </div>
+      <div class="row-flex" style="margin-bottom:8px">
+        <select id="wl-crate" class="select" style="flex:1;min-width:200px">
+          <option value="">Αυτόματη κατηγοριοποίηση</option>
+          {% for grp in crate_groups %}
+            <optgroup label="{{ grp.title }}">
+              {% for c in grp.crates %}
+                <option value="{{ c.crate_rel }}">{{ c.short_name }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endfor %}
+        </select>
+        <button id="btn-wl-add" type="button" class="btn btn-primary">Προσθήκη</button>
+      </div>
+      <div id="wl-dedup-status" class="muted" style="font-size:12px">Έλεγχος διπλοτύπων αυτόματα κατά την πληκτρολόγηση.</div>
+    </div>
+  </div>
+
+  <!-- Collapsible drain.log (collapsed when inactive, auto-open when active) -->
+  <details id="drain-log-details" class="card log-collapsible" {% if drain_active %}open{% endif %}>
+    <summary class="log-collapsible-summary">
+      <div class="row-flex">
+        <span>Αρχείο καταγραφής (drain.log)</span>
+        {% if drain_active %}
+          <span id="sse-badge" class="pill-live"><span class="dot dot-live"></span><span>Live</span></span>
+        {% else %}
+          <span id="sse-badge" class="muted" style="font-size:12px;font-weight:400">Ανενεργό · κλικ για άνοιγμα</span>
+        {% endif %}
+      </div>
+      <svg class="chevron-icon muted" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </summary>
+    <div class="log-collapsible-body">
+      <div id="drain-log-box" class="log-box">{% for ln in data.log_tail %}{{ ln }}
+{% endfor %}</div>
+    </div>
+  </details>
+
+  <!-- Compact slskd Transfers -->
+  <details class="card log-collapsible" {% if data.slskd.downloads_summary.active > 0 or data.slskd.downloads_summary.queued > 0 %}open{% endif %}>
+    <summary class="log-collapsible-summary">
+      <div class="row-flex">
+        <span>slskd Transfers</span>
+        <span class="muted" style="font-size:12px;font-weight:400">
+          {{ data.slskd.downloads_summary.active }} ενεργά · {{ data.slskd.downloads_summary.queued }} σε ουρά · {{ data.slskd.downloads_summary.completed }} ολοκληρωμένα
+        </span>
+      </div>
+      <div class="row-flex">
+        <button id="btn-refresh-transfers" type="button" class="btn btn-sm btn-ghost">Ανανέωση</button>
+        <svg class="chevron-icon muted" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    </summary>
+    <div class="log-collapsible-body" style="padding:0">
+      <div style="max-height:280px;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>Peer</th><th>Αρχείο</th><th>Κατάσταση</th><th class="num">Πρόοδος</th><th class="num">Μέγεθος</th><th class="num">KB/s</th></tr>
+          </thead>
+          <tbody id="slskd-dl-tbody">
+            {% for x in data.slskd.downloads %}
+              {% set st = v.format_slskd_state(x.state) %}
+              <tr>
+                <td class="text-2">{{ x.username }}</td>
+                <td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ x.full_path }}">{{ x.filename }}</td>
+                <td>
+                  <span class="status-inline">
+                    <span class="dot dot-{{ st.tone }}"></span>
+                    <span class="{% if st.tone == 'bad' %}text-bad{% endif %}">{{ st.label }}</span>
+                  </span>
+                </td>
+                <td class="num text-2">{{ x.pct }}%</td>
+                <td class="num text-2">{{ x.size_h }}</td>
+                <td class="num text-2">{{ x.average_speed }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="6" class="muted">Κανένα ενεργό ή πρόσφατο download στο slskd.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
+
+  <!-- Sub-tabs for Backlog / Stalled / Wishlist -->
+  <div class="subtabs">
+    <button type="button" class="subtab active" data-wtab="backlog">Backlog ({{ data.backlog_total }})</button>
+    <button type="button" class="subtab" data-wtab="stalled">
+      Stalled (<span class="{% if data.stalled|length > 0 %}text-warn{% endif %}">{{ data.stalled|length }}</span>)
+    </button>
+    <button type="button" class="subtab" data-wtab="wishlist">Wishlist ({{ data.wishlist|length }})</button>
+  </div>
+
+  <section id="wpanel-backlog">
+    <div class="row-flex" style="margin-bottom:10px">
+      <select id="bl-filter-batch" class="select">
+        <option value="">Όλα τα batches</option>
+        {% for bid in data.batch_ids %}
+          <option value="{{ bid }}" {% if filter_batch == bid %}selected{% endif %}>{{ bid }}</option>
+        {% endfor %}
+      </select>
+      <select id="bl-filter-status" class="select">
+        <option value="">Όλες οι καταστάσεις</option>
+        <option value="PENDING" {% if filter_status == 'PENDING' %}selected{% endif %}>Σε αναμονή</option>
+        <option value="IN_WISHLIST" {% if filter_status == 'IN_WISHLIST' %}selected{% endif %}>Σε λήψη</option>
+        <option value="COMPLETED" {% if filter_status == 'COMPLETED' %}selected{% endif %}>Ολοκληρώθηκε</option>
+        <option value="STALLED" {% if filter_status == 'STALLED' %}selected{% endif %}>Stalled</option>
+      </select>
+      <button id="bl-apply-filter" type="button" class="btn btn-sm">Φιλτράρισμα</button>
+    </div>
+    <div class="table-wrap" style="max-height:380px;overflow:auto">
+      <table>
+        <thead><tr><th>Batch</th><th>Κατάσταση</th><th class="num">Προσπάθειες</th><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Φάκελος</th><th class="num">Ενημέρωση</th></tr></thead>
+        <tbody>
+          {% for b in data.backlog %}
+            {% set bst = v.format_backlog_status(b.status) %}
+            <tr>
+              <td class="text-2">{{ b.batch_id }}</td>
+              <td>
+                <span class="status-inline">
+                  <span class="dot dot-{{ bst.tone }}"></span>
+                  <span class="{% if bst.tone == 'warn' %}text-warn{% endif %}">{{ bst.label }}</span>
+                </span>
+              </td>
+              <td class="num muted">{{ b.runs_in_wishlist }}</td>
+              <td><strong>{{ b.artist }}</strong></td>
+              <td>{{ b.title }}</td>
+              <td class="muted" title="{{ b.target_crate }}">{{ v.short_crate_name(b.target_crate) }}</td>
+              <td class="num muted" title="{{ b.updated_at }}">{{ v.format_short_datetime(b.updated_at) }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="7" class="muted">Κανένα κομμάτι για τα επιλεγμένα φίλτρα.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="wpanel-stalled" class="hidden">
+    <div class="row-flex" style="justify-content:space-between;margin-bottom:10px">
+      <span class="muted" style="font-size:12.5px">Κομμάτια που δεν βρέθηκαν σε 2 προσπάθειες. Μπορείς να τα επαναφέρεις σε αναμονή.</span>
+      {% if data.stalled %}
+        <button id="btn-requeue-all-stalled" type="button" class="btn btn-sm"
+                {% if data.jobs.drain_locked %}disabled title="Περίμενε να τελειώσει το drain"{% endif %}>
+          Επαναφορά όλων ({{ data.stalled|length }})
+        </button>
+      {% endif %}
+    </div>
+    <div class="table-wrap" style="max-height:360px;overflow:auto">
+      <table>
+        <thead><tr><th>Batch</th><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Φάκελος</th><th class="num">Ενημέρωση</th></tr></thead>
+        <tbody>
+          {% for s in data.stalled %}
+            <tr>
+              <td class="text-2">{{ s.batch_id }}</td>
+              <td><strong>{{ s.artist }}</strong></td>
+              <td>{{ s.title }}</td>
+              <td class="muted" title="{{ s.target_crate }}">{{ v.short_crate_name(s.target_crate) }}</td>
+              <td class="num muted" title="{{ s.updated_at }}">{{ v.format_short_datetime(s.updated_at) }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="muted">Κανένα stalled κομμάτι.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="wpanel-wishlist" class="hidden">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Κατηγορία</th><th class="num"></th></tr></thead>
+        <tbody>
+          {% for w in data.wishlist %}
+            <tr>
+              <td><strong>{{ w.artist }}</strong></td>
+              <td>{{ w.title }}</td>
+              <td class="muted" title="{{ w.raw_line }}">{{ w.language }}{% if w.genre %} · {{ w.genre }}{% endif %}{% if w.rhythm and w.rhythm != w.genre %} · {{ w.rhythm }}{% endif %}</td>
+              <td class="num">
+                <button type="button" class="btn btn-sm btn-ghost wl-remove-btn" data-line="{{ w.raw_line }}">Αφαίρεση</button>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="4" class="muted">Το wishlist.md είναι άδειο αυτή τη στιγμή.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const { escapeHtml, shortCrateName, api, toast, openConfirm } = window.CratesUI;
+  const drainActive = {{ drain_active|tojson }};
+
+  // Sub-tabs
+  document.querySelectorAll("[data-wtab]").forEach(btn => {
+    btn.onclick = () => {
+      const t = btn.dataset.wtab;
+      document.querySelectorAll("[data-wtab]").forEach(b => b.classList.toggle("active", b.dataset.wtab === t));
+      ["backlog", "stalled", "wishlist"].forEach(p => {
+        document.getElementById(`wpanel-${p}`).classList.toggle("hidden", p !== t);
+      });
+    };
+  });
+
+  // Prevent clicking "Ανανέωση" inside summary from toggling details
+  const refreshBtn = document.getElementById("btn-refresh-transfers");
+  if (refreshBtn) {
+    refreshBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      window.location.reload();
+    };
+  }
+
+  // SSE drain.log stream (auto-connect when active, lazy when collapsed)
+  const logDetails = document.getElementById("drain-log-details");
+  const logBox = document.getElementById("drain-log-box");
+  let logStream = null;
+  let initialReplaced = false;
+
+  function startLogStream() {
+    if (!logBox || !window.EventSource || logStream) return;
+    logBox.scrollTop = logBox.scrollHeight;
+    logStream = new EventSource("/api/downloads/log-stream");
+    logStream.onmessage = (ev) => {
+      if (!initialReplaced) {
+        logBox.textContent = "";
+        initialReplaced = true;
+      }
+      logBox.textContent += ev.data + "\n";
+      const lines = logBox.textContent.split("\n");
+      if (lines.length > 250) {
+        logBox.textContent = lines.slice(-200).join("\n");
+      }
+      logBox.scrollTop = logBox.scrollHeight;
+    };
+    logStream.onerror = () => {
+      const b = document.getElementById("sse-badge");
+      if (b && drainActive) {
+        b.className = "pill-warn";
+        b.textContent = "Επανασύνδεση…";
+      }
+    };
+  }
+
+  if (drainActive) {
+    startLogStream();
+  } else if (logDetails) {
+    logDetails.addEventListener("toggle", () => {
+      if (logDetails.open) {
+        startLogStream();
+      } else if (logStream) {
+        logStream.close();
+        logStream = null;
+      }
+    });
+  }
+
+  // Drain Start / Pause
+  const startBtn = document.getElementById("btn-drain-start");
+  if (startBtn) {
+    startBtn.onclick = async () => {
+      const batch = document.getElementById("drain-batch-sel").value;
+      const lossless = document.getElementById("drain-lossless-chk").checked;
+      try {
+        await api("/api/drain/start", {
+          method: "POST",
+          body: JSON.stringify({ batch, lossless_only: lossless }),
+        });
+        toast("Το drain ξεκίνησε.");
+        setTimeout(() => window.location.reload(), 800);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  }
+
+  const pauseBtn = document.getElementById("btn-drain-pause");
+  if (pauseBtn) {
+    pauseBtn.onclick = async () => {
+      try {
+        await api("/api/drain/pause", { method: "POST", body: "{}" });
+        toast("Στάλθηκε σήμα παύσης — το drain σταματάει καθαρά…");
+        setTimeout(() => window.location.reload(), 1500);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  }
+
+  // Live dedup check for Wishlist add
+  const artEl = document.getElementById("wl-artist");
+  const titEl = document.getElementById("wl-title");
+  const dedupEl = document.getElementById("wl-dedup-status");
+  let dedupTimer = null;
+  async function checkDedupLive() {
+    const a = artEl.value.trim();
+    const t = titEl.value.trim();
+    if (!a || !t) {
+      dedupEl.textContent = "Έλεγχος διπλοτύπων αυτόματα κατά την πληκτρολόγηση.";
+      dedupEl.style.color = "var(--muted)";
+      return;
+    }
+    try {
+      const d = await api(`/api/wishlist/dedup?artist=${encodeURIComponent(a)}&title=${encodeURIComponent(t)}`);
+      if (d.duplicate) {
+        const first = d.matches[0];
+        const where = first.crate_rel ? shortCrateName(first.crate_rel) : first.status;
+        dedupEl.textContent = `Υπάρχει ήδη (${first.source}): ${first.artist} - ${first.title} · ${where} ${first.quality}`.trim();
+        dedupEl.style.color = "var(--amber)";
+      } else {
+        dedupEl.textContent = `Καθαρό (${d.language}) — δεν υπάρχει στη βιβλιοθήκη ή στο wishlist.`;
+        dedupEl.style.color = "var(--green)";
+      }
+    } catch (_e) {}
+  }
+  [artEl, titEl].forEach(el => el.addEventListener("input", () => {
+    clearTimeout(dedupTimer);
+    dedupTimer = setTimeout(checkDedupLive, 350);
+  }));
+
+  document.getElementById("btn-wl-add").onclick = async () => {
+    const artist = artEl.value.trim();
+    const title = titEl.value.trim();
+    const target_crate = document.getElementById("wl-crate").value;
+    try {
+      const res = await api("/api/wishlist/add", {
+        method: "POST",
+        body: JSON.stringify({ artist, title, target_crate, force: false }),
+      });
+      if (res.duplicate && !res.added) {
+        const m = res.dedup.matches[0];
+        const where = m.crate_rel ? shortCrateName(m.crate_rel) : m.status;
+        openConfirm({
+          title: "Πιθανό Διπλότυπο",
+          bodyHtml: `<p>Εντοπίστηκε ήδη στο <strong>${escapeHtml(m.source)}</strong>: <code>${escapeHtml(m.artist)} - ${escapeHtml(m.title)}</code> (${escapeHtml(where)} ${escapeHtml(m.quality)}).</p><p>Θέλεις να προστεθεί παρόλα αυτά;</p>`,
+          confirmLabel: "Προσθήκη Παρόλα Αυτά",
+          requireStep2: false,
+          onConfirm: async () => {
+            await api("/api/wishlist/add", {
+              method: "POST",
+              body: JSON.stringify({ artist, title, target_crate, force: true }),
+            });
+            toast("Προστέθηκε στο wishlist.md.");
+            window.location.reload();
+          },
+        });
+      } else {
+        toast(`Προστέθηκε: ${res.line}`);
+        window.location.reload();
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  document.querySelectorAll(".wl-remove-btn").forEach(btn => {
+    btn.onclick = async () => {
+      await api("/api/wishlist/remove", {
+        method: "POST",
+        body: JSON.stringify({ raw_line: btn.dataset.line }),
+      });
+      toast("Αφαιρέθηκε από το wishlist.md.");
+      window.location.reload();
+    };
+  });
+
+  const reqBtn = document.getElementById("btn-requeue-all-stalled");
+  if (reqBtn) {
+    reqBtn.onclick = () => {
+      openConfirm({
+        title: "Επαναφορά Stalled",
+        bodyHtml: "<p>Όλα τα stalled κομμάτια θα επανέλθουν στο backlog σε αναμονή για νέα αναζήτηση.</p>",
+        confirmLabel: "Επαναφορά",
+        requireStep2: true,
+        onConfirm: async () => {
+          try {
+            const res = await api("/api/stalled/requeue", { method: "POST", body: "{}" });
+            toast(`Επαναφέρθηκαν ${res.requeued} κομμάτια.`);
+            window.location.reload();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        },
+      });
+    };
+  }
+
+  document.getElementById("bl-apply-filter").onclick = () => {
+    const b = document.getElementById("bl-filter-batch").value;
+    const s = document.getElementById("bl-filter-status").value;
+    window.location.href = `/downloads?batch=${encodeURIComponent(b)}&status=${encodeURIComponent(s)}`;
+  };
+})();
+</script>
+{% endblock %}
