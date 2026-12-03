@@ -27,3 +27,8 @@ secrets/*.plain
 # Private local homelab docs & break-glass recovery sheets
 docs/HOMELAB_ARCHITECTURE.md
 *Break-Glass*.pdf
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
