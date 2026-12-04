@@ -266,32 +266,30 @@ def test_01_health_tabs_and_csrf_origin_guard(env_fixture):
     assert r_ok.json()["added"] is True
 
 
-def test_02_crates_tier_c_hard_lock_and_batch_bounds(env_fixture):
+def test_02_crates_unlocked_and_batch_bounds(env_fixture):
+    from crates.services.curation import validate_batch_crates
+
     c: TestClient = env_fixture["client"]
     h = {"Origin": "https://crates.kampisellis.com"}
 
     crates_data = c.get("/api/crates").json()["crates"]
     assert len(crates_data) == 41
-    tier_c = [x for x in crates_data if x["tier"] == "C"]
-    assert len(tier_c) == 14
-    assert all(x["locked"] for x in tier_c)
+    assert all(not x["locked"] for x in crates_data)
 
-    # Hard reject Tier C crate
-    r_c = c.post(
-        "/api/batches/create",
-        headers=h,
-        json={"crates": ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"], "batch_id": "B99"},
+    # Previously locked Tier C crates are now allowed for manual batch curation
+    res_c = validate_batch_crates(
+        env_fixture["settings"],
+        ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"],
     )
-    assert r_c.status_code == 400
-    assert "Tier C" in r_c.json()["error"]
+    assert res_c == ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"]
 
-    # Reject >5 crates or 0 crates
+    # Reject >15 crates or 0 crates
     r_0 = c.post("/api/batches/create", headers=h, json={"crates": []})
     assert r_0.status_code == 400
 
-    six = [x["crate_rel"] for x in crates_data if x["tier"] == "A"][:6]
-    r_6 = c.post("/api/batches/create", headers=h, json={"crates": six})
-    assert r_6.status_code == 400
+    sixteen = [x["crate_rel"] for x in crates_data][:16]
+    r_16 = c.post("/api/batches/create", headers=h, json={"crates": sixteen})
+    assert r_16.status_code == 400
 
 
 def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):

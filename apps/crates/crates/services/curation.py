@@ -8,7 +8,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from ..config import ADD_TSV_FIELDS, PRUNE_TSV_FIELDS, TIER_C_CRATES, Settings
+from ..config import ADD_TSV_FIELDS, PRUNE_TSV_FIELDS, Settings
 from ..normalize import track_norm_key
 from .catalog import load_crates_schema
 from .tsv_io import atomic_write_text, read_tsv, write_tsv
@@ -116,21 +116,19 @@ def validate_batch_id(batch_id: str) -> str:
 
 
 def validate_batch_crates(settings: Settings, crates: list[str]) -> list[str]:
-    """Validate 1..5 crates against crates_schema.json and hard-reject any Tier C crate."""
+    """Validate 1..15 crates against crates_schema.json."""
     cleaned = [c.strip().strip("/") for c in crates if c and c.strip()]
     # Deduplicate preserving order
     unique: list[str] = []
     for c in cleaned:
         if c not in unique:
             unique.append(c)
-    if not (1 <= len(unique) <= 5):
-        raise ValueError("Επίλεξε από 1 έως 5 φακέλους (crates) ανά batch.")
+    if not (1 <= len(unique) <= 15):
+        raise ValueError("Επίλεξε από 1 έως 15 φακέλους (crates) ανά batch.")
     known = {c["crate_rel"] for c in load_crates_schema(settings)}
     for cr in unique:
         if cr not in known:
             raise ValueError(f"Άγνωστος φάκελος εκτός crates_schema.json: {cr}")
-        if cr in TIER_C_CRATES:
-            raise ValueError(f"Ο φάκελος '{cr}' είναι Tier C (σκληρά κλειδωμένος για auto-curation).")
     return unique
 
 

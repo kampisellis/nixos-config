@@ -50,7 +50,7 @@
   <!-- Single Aligned Grouped Table of Crates -->
   <div class="section-head" style="margin-top:0">
     <h2>Κατάλογοι ({{ crates|length }})</h2>
-    <span class="muted" style="font-size:12.5px">Επίλεξε 1–5 φακέλους για batch curation · κλικ σε γραμμή για προβολή κομματιών</span>
+    <span class="muted" style="font-size:12.5px">Επίλεξε 1–15 φακέλους (ή ολόκληρη ομάδα) για batch curation · κλικ σε γραμμή για προβολή κομματιών</span>
   </div>
 
   <div class="table-wrap">
@@ -67,27 +67,22 @@
       </thead>
       <tbody>
         {% for grp in crate_groups %}
-          <tr class="crate-group-row">
-            <td colspan="6">
+          {% set g_idx = loop.index0 %}
+          <tr class="crate-group-row" data-group-idx="{{ g_idx }}">
+            <td class="col-check">
+              <input type="checkbox" id="grp-chk-{{ g_idx }}" class="batch-group-chk" data-group-idx="{{ g_idx }}" aria-label="Επιλογή ομάδας {{ grp.title }}" title="Επιλογή όλων στην ομάδα {{ grp.title }}">
+            </td>
+            <td colspan="5">
               <div class="crate-group-inner">
-                <span>{{ grp.title }}</span>
+                <label for="grp-chk-{{ g_idx }}" style="cursor:pointer">{{ grp.title }}</label>
                 <span class="muted" style="font-weight:400">{{ grp.crates|length }} φάκελοι · {{ v.format_number(grp.total_tracks) }} κομμάτια</span>
               </div>
             </td>
           </tr>
           {% for c in grp.crates %}
-            <tr class="crate-row {% if c.locked %}locked{% endif %}" data-crate="{{ c.crate_rel }}">
+            <tr class="crate-row" data-crate="{{ c.crate_rel }}">
               <td class="col-check">
-                {% if not c.locked %}
-                  <input type="checkbox" class="batch-crate-chk" value="{{ c.crate_rel }}" aria-label="Επιλογή {{ c.short_name }}">
-                {% else %}
-                  <span class="lock-icon" title="Κλειδωμένος φάκελος (Tier C) — μόνο προβολή">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.3"/>
-                      <path d="M5.5 7V5a2.5 2.5 0 015 0v2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
-                    </svg>
-                  </span>
-                {% endif %}
+                <input type="checkbox" class="batch-crate-chk" data-group-idx="{{ g_idx }}" value="{{ c.crate_rel }}" aria-label="Επιλογή {{ c.short_name }}">
               </td>
               <td>
                 <span class="crate-name" title="{{ c.crate_rel }}">{{ c.short_name }}</span>
@@ -188,8 +183,10 @@
     runSearch();
   }
 
-  // Batch builder (1..5 Tier A/B crates)
+  // Batch builder (1..15 crates, with group-level checkboxes)
+  const MAX_CRATES = 15;
   const checks = Array.from(document.querySelectorAll(".batch-crate-chk"));
+  const groupChecks = Array.from(document.querySelectorAll(".batch-group-chk"));
   const bar = document.getElementById("batch-floating-bar");
   const cntEl = document.getElementById("batch-sel-count");
 
@@ -198,7 +195,13 @@
     checks.forEach(ch => {
       const row = ch.closest(".crate-row");
       if (row) row.classList.toggle("selected", ch.checked);
-      if (!ch.checked) ch.disabled = selected.length >= 5;
+      if (!ch.checked) ch.disabled = selected.length >= MAX_CRATES;
+    });
+    groupChecks.forEach(gch => {
+      const kids = checks.filter(ch => ch.dataset.groupIdx === gch.dataset.groupIdx);
+      const checkedCnt = kids.filter(ch => ch.checked).length;
+      gch.checked = kids.length > 0 && checkedCnt === kids.length;
+      gch.indeterminate = checkedCnt > 0 && checkedCnt < kids.length;
     });
     if (selected.length > 0) {
       bar.classList.remove("hidden");
@@ -211,6 +214,23 @@
   }
 
   checks.forEach(ch => ch.addEventListener("change", syncSelection));
+  groupChecks.forEach(gch => gch.addEventListener("change", () => {
+    const kids = checks.filter(ch => ch.dataset.groupIdx === gch.dataset.groupIdx);
+    if (gch.checked) {
+      const currentCnt = checks.filter(ch => ch.checked).length;
+      const toAdd = kids.filter(ch => !ch.checked);
+      if (currentCnt + toAdd.length > MAX_CRATES) {
+        gch.checked = false;
+        toast(`Όριο έως ${MAX_CRATES} φακέλων ανά batch.`, true);
+        syncSelection();
+        return;
+      }
+      toAdd.forEach(ch => { ch.checked = true; ch.disabled = false; });
+    } else {
+      kids.forEach(ch => { ch.checked = false; });
+    }
+    syncSelection();
+  }));
   document.getElementById("clear-batch-sel-btn").onclick = () => {
     checks.forEach(ch => { ch.checked = false; ch.disabled = false; });
     syncSelection();
@@ -220,8 +240,8 @@
     const selected = checks.filter(ch => ch.checked).map(ch => ch.value);
     const batchId = document.getElementById("new-batch-id").value.trim();
     const topN = parseInt(document.getElementById("new-batch-top").value || "100", 10);
-    if (selected.length < 1 || selected.length > 5) {
-      toast("Επίλεξε από 1 έως 5 φακέλους.", true);
+    if (selected.length < 1 || selected.length > MAX_CRATES) {
+      toast(`Επίλεξε από 1 έως ${MAX_CRATES} φακέλους.`, true);
       return;
     }
     openConfirm({

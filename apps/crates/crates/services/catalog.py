@@ -45,7 +45,7 @@ def load_crates_schema(settings: Settings) -> list[dict]:
             "genre": c.get("genre", ""),
             "rhythm": canon_grp,
             "tier": tier,
-            "locked": tier == "C",
+            "locked": False,
             "group_label": "Ελληνικά" if cr.startswith("Ελληνικά/") else ("Ξένα" if cr.startswith("Ξένα/") else "Έλεγχος"),
         })
     return out
