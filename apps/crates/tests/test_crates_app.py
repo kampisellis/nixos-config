@@ -336,10 +336,17 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
         inv_rows,
     )
 
-    fake_pop = {f"track {i}": (90000 - i * 1000, f"LB#{i+1}") for i in range(6)}
+    fake_pop = {
+        "lb_tracks": {f"track {i}": (100000 - i * 5000 if i < 5 else 3000) for i in range(10)},
+        "top1_lb": 100000,
+        "lfm_tracks": {},
+        "top1_lfm": 0,
+        "lfm_artist_names": ["Bloat Band"],
+    }
+    empty_pop = {"lb_tracks": {}, "top1_lb": 0, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": []}
 
     def _mock_pop(artist, sess, cache, lfm_key):
-        return fake_pop if artist == "Bloat Band" else {}
+        return fake_pop if artist == "Bloat Band" else empty_pop
 
     with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", side_effect=_mock_pop):
         res = generate_prune_proposals(settings, "B_PROP", [cr_en, cr_gr], offline=False)
@@ -351,10 +358,10 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     assert out["11"]["decision"] == "PRUNE"
     assert out["12"]["decision"] == "KEEP"
     assert out["13"]["decision"] == "PRUNE" and out["13"]["reason"] == "SAME_CRATE_DUP"
-    assert out["14"]["decision"] == "PRUNE" and out["14"]["reason"] == "CROSS_CRATE_DUP"
+    assert out["14"]["decision"] == "PRUNE" and out["14"]["reason"] == "CROSS_CRATE_DUP -> keep in Ξένα/03_Funk - Disco - Soul"
     assert out["15"]["decision"] == "KEEP" and out["15"]["reason"] == "VA_SINGLE"
     # Greek bloat kept safely
-    assert all(out[str(20 + i)]["decision"] == "KEEP" and out[str(20 + i)]["reason"] == "REVIEW_BLOAT" for i in range(10))
+    assert all(out[str(20 + i)]["decision"] == "KEEP" and out[str(20 + i)]["reason"] == "KEEP_LOW_DATA" for i in range(10))
     # Foreign bloat trimmed to 5
     kept_bloat = [i for i in range(10) if out[str(40 + i)]["decision"] == "KEEP"]
     pruned_bloat = [i for i in range(10) if out[str(40 + i)]["decision"] == "PRUNE"]
@@ -362,29 +369,42 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     assert pruned_bloat == [5, 6, 7, 8, 9]
 
 
-def test_04_curation_toggles_protect_coredj_and_atomic_write(env_fixture):
+def test_04_curation_uniform_toggles_legacy_compat_and_reason_labels(env_fixture):
     c: TestClient = env_fixture["client"]
     h = {"Origin": "https://crates.kampisellis.com"}
 
-    # Cannot flip CoreDJ via normal toggle or bulk artist toggle
+    # Legacy B0 batch loads cleanly and former CoreDJ tracks can now be toggled uniformly
+    page = c.get("/curation?batch=B0")
+    assert page.status_code == 200
+    assert "CoreDJ" not in page.text
+
     r1 = c.post("/api/batches/B0/prune", headers=h, json={"updates": [{"track_id": "1", "decision": "PRUNE"}]})
     assert r1.status_code == 200
-    assert r1.json()["protected_skipped"] == 1
+    assert r1.json()["changed"] == 1 and r1.json()["protected_skipped"] == 0
 
     r2 = c.post(
         "/api/batches/B0/prune-artist",
         headers=h,
-        json={"crate_rel": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "artist": "Massive Attack", "decision": "PRUNE"},
+        json={"crate_rel": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "artist": "Massive Attack", "decision": "KEEP"},
     )
     assert r2.status_code == 200
-    assert r2.json()["protected_coredj"] == 1
+    assert r2.json()["changed"] == 1 and r2.json()["protected_coredj"] == 0
 
-    # Can toggle Catalog track and ADD/SKIP
+    # Can toggle other tracks and ADD/SKIP
     r3 = c.post("/api/batches/B0/prune", headers=h, json={"updates": [{"track_id": "2", "decision": "KEEP"}]})
     assert r3.json()["changed"] == 1 and r3.json()["prune_marked"] == 0
 
     r4 = c.post("/api/batches/B0/add", headers=h, json={"updates": [{"index": 0, "decision": "SKIP"}]})
     assert r4.json()["changed"] == 1 and r4.json()["add_marked"] == 0
+
+    # Verify Greek formatting for new Safe Default & Hard Rule reason codes
+    from crates.routers import format_prune_reason
+    assert format_prune_reason("NON_STUDIO_DUP") == "Μη-studio διπλότυπο"
+    assert format_prune_reason("KEEP_LOW_DATA") == "Ασφαλής διατήρηση (ελλιπή δεδομένα)"
+    assert format_prune_reason("UNRECOGNIZED_SAFE") == "Ασφαλής διατήρηση (μη αναγνωρισμένο)"
+    assert format_prune_reason("KEEP_SAFE (10.0%)") == "Ασφαλής διατήρηση (10.0%)"
+    assert format_prune_reason("DISCOG_FILLER (3.0% of #1)") == "Filler δισκογραφίας (3.0% of #1)"
+    assert "Funk - Disco - Soul" in format_prune_reason("CROSS_CRATE_DUP -> keep in Ξένα/03_Funk - Disco - Soul")
 
 
 def test_05_drain_zero_self_deadlock_mutual_exclusion_and_pause(env_fixture):
@@ -459,3 +479,255 @@ def test_06_execute_prune_only_and_wishlist_dedup_and_requeue(env_fixture):
     assert rq.status_code == 200
     assert rq.json()["requeued"] == 1
     assert rq.json()["remaining_stalled"] == 0
+
+
+def test_07_hard_rules_safe_defaults_and_cross_crate_winner(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    bdir = settings.curation_dir / "B_HARD"
+    bdir.mkdir(parents=True)
+    cr_rock = "Ξένα/01_Rock & Classic Rock"
+    cr_house = "Ξένα/07_Electronic - Club/01_House & Dance-Eurodance"
+    cr_pop = "Ξένα/02_Pop & 80s-90s Classics"
+    cr_funk = "Ξένα/03_Funk - Disco - Soul"
+
+    def row(tid, cr, artist, title, dur, quality="MP3", cnt=1, flags=""):
+        return {
+            "track_id": str(tid), "crate_rel": cr, "tier": "Catalog", "quality": quality,
+            "duration_sec": str(dur), "artist": artist, "title": title, "source": "s",
+            "artist_crate_cnt": str(cnt), "flags": flags,
+        }
+
+    inv_rows = [
+        # 1. Must all stay KEEP
+        row(100, cr_rock, "Opus", "Live Is Life", 257.0),
+        row(101, cr_rock, "Guns N' Roses", "Live and Let Die", 184.0),
+        row(102, cr_rock, "Pink Floyd", "Time (Remix 2019)", 413.0),
+        row(103, cr_house, "Alice Deejay", "Better Off Alone (Signum Remix)", 215.0),
+        row(104, cr_rock, "Some Folk Singer", "A Short Song", 75.0),
+        # 2. Skits
+        row(110, cr_rock, "Skit Maker", "Whatever", 38.0),
+        row(111, cr_rock, "Interlude Maker", "Bridge (Interlude)", 65.0),
+        # 3. Studio vs live duplicate in same crate (live is FLAC, longer)
+        row(120, cr_rock, "Band", "Song", 210.0, "MP3", 2),
+        row(121, cr_rock, "Band", "Song (Live)", 320.0, "FLAC", 2),
+        # 4. Cross-crate duplicate, both crates in the batch
+        row(130, cr_funk, "Dupe Artist", "Dupe Song", 200.0, "MP3", 1, f"CROSS_CRATE_DUP:{cr_pop}"),
+        row(131, cr_pop, "Dupe Artist", "Dupe Song", 200.0, "FLAC", 1, f"CROSS_CRATE_DUP:{cr_funk}"),
+    ]
+    # 5. Various Artists must never trigger bloat pruning
+    for i in range(12):
+        inv_rows.append(row(200 + i, cr_funk, "Various Artists", f"Comp Track {i}", 215.0, "MP3", 12))
+
+    from crates.services.tsv_io import read_tsv, write_tsv
+    write_tsv(
+        bdir / "B_HARD_inventory.tsv",
+        ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+        inv_rows,
+    )
+
+    seen_artists: list[str] = []
+
+    def _mock_pop(artist, sess, cache, lfm_key):
+        seen_artists.append(artist)
+        return {}
+
+    with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", side_effect=_mock_pop):
+        generate_prune_proposals(settings, "B_HARD", [cr_rock, cr_house, cr_pop, cr_funk], offline=False)
+
+    out = {r["track_id"]: r for r in read_tsv(bdir / "B_HARD_prune.tsv")}
+    for tid in ("100", "101", "102", "103", "104"):
+        assert out[tid]["decision"] == "KEEP", (tid, out[tid]["reason"])
+
+    assert out["110"]["decision"] == "PRUNE" and out["110"]["reason"] == "SKIT_INTERLUDE"
+    assert out["111"]["decision"] == "PRUNE" and out["111"]["reason"] == "SKIT_INTERLUDE"
+
+    assert out["120"]["decision"] == "KEEP"
+    assert out["121"]["decision"] == "PRUNE" and out["121"]["reason"] == "NON_STUDIO_DUP"
+
+    assert out["131"]["decision"] == "KEEP"
+    assert out["130"]["decision"] == "PRUNE"
+    assert out["130"]["reason"] == f"CROSS_CRATE_DUP -> keep in {cr_pop}"
+
+    assert "Various Artists" not in seen_artists
+    assert all(out[str(200 + i)]["decision"] == "KEEP" for i in range(12))
+
+
+def test_08_safe_default_rel_pop_confidence_gate_and_track_info(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.services.tsv_io import read_tsv, write_tsv
+
+    cr_en = "Ξένα/04_Jazz - Blues - Lounge"  # Tier A, non-mega (thresh 10, top_k 5, ceiling 15)
+    cr_gr_b = "Ελληνικά/02_Λαϊκό/01_Ζεϊμπέκικα"  # Tier B Greek (gate 60%, prune < 5%)
+
+    def pop(lb=None, top1_lb=0, lfm=None, top1_lfm=0):
+        return {
+            "lb_tracks": lb or {}, "top1_lb": top1_lb,
+            "lfm_tracks": lfm or {}, "top1_lfm": top1_lfm,
+            "lfm_artist_names": ["X"],
+        }
+
+    def run(batch, cr, artist, titles, pop_data, track_info=None):
+        bdir = settings.curation_dir / batch
+        bdir.mkdir(parents=True)
+        inv = [
+            {
+                "track_id": str(i + 1), "crate_rel": cr, "tier": "Catalog", "quality": "MP3",
+                "duration_sec": "215.0", "artist": artist, "title": t, "source": "s",
+                "artist_crate_cnt": str(len(titles)), "flags": "",
+            }
+            for i, t in enumerate(titles)
+        ]
+        write_tsv(
+            bdir / f"{batch}_inventory.tsv",
+            ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+            inv,
+        )
+        track_calls: list[str] = []
+
+        def _info(names, title, sess, cache, key):
+            track_calls.append(title)
+            return (track_info or {}).get(title, (None, False))
+
+        with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", return_value=pop_data), \
+             mock.patch("crates.services.prune_proposals._fetch_lastfm_track_listeners", side_effect=_info), \
+             mock.patch("crates.services.prune_proposals.read_credential_key", return_value="testkey"):
+            generate_prune_proposals(settings, batch, [cr], offline=False)
+        out = {r["track_id"]: r for r in read_tsv(bdir / f"{batch}_prune.tsv")}
+        return [out[str(i + 1)] for i in range(len(titles))], track_calls
+
+    # 1. Only 1/10 matched (10% < 40%, < 5 matches) -> everything KEEP_LOW_DATA
+    titles = [f"Song {i:02d}" for i in range(1, 11)]
+    rows, _ = run("B_G1", cr_en, "Artist One", titles, pop(lb={"song 01": 90000}, top1_lb=100000))
+    assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
+
+    # 2. Low artist volume (top1_lb=200 < 500, top1_lfm=1000 < 5000) -> KEEP_LOW_DATA
+    rows, _ = run(
+        "B_G2", cr_en, "Artist Two", titles,
+        pop(lb={f"song {i:02d}": 200 - i for i in range(1, 11)}, top1_lb=200,
+            lfm={f"song {i:02d}": 1000 - i for i in range(1, 11)}, top1_lfm=1000),
+    )
+    assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
+
+    # 3. Relative popularity, 8%-15% grey zone stays KEEP, targeted track.getInfo
+    titles12 = [f"Song {i:02d}" for i in range(1, 13)]
+    lfm = {
+        "song 01": 100000, "song 02": 90000, "song 03": 80000, "song 04": 70000, "song 05": 60000,
+        "song 06": 20000, "song 07": 20000, "song 08": 10000, "song 09": 3000, "song 10": 3000,
+    }
+    rows, calls = run(
+        "B_G3", cr_en, "Artist Three", titles12, pop(lfm=lfm, top1_lfm=100000),
+        track_info={"Song 11": (None, True), "Song 12": (2000, True)},
+    )
+    assert sorted(calls) == ["Song 11", "Song 12"]  # only the unmatched ones are looked up
+    for r in rows[:5]:
+        assert r["decision"] == "KEEP" and r["reason"].startswith("KEEP_TOP")
+    for r in rows[5:7]:
+        assert r["decision"] == "KEEP" and r["reason"].startswith("KEEP_POPULAR")
+    assert rows[7]["decision"] == "KEEP" and rows[7]["reason"].startswith("KEEP_SAFE")
+    for r in rows[8:10]:
+        assert r["decision"] == "PRUNE" and r["reason"].startswith("DISCOG_FILLER")
+    assert rows[10]["decision"] == "KEEP" and rows[10]["reason"] == "UNRECOGNIZED_SAFE"
+    assert rows[11]["decision"] == "PRUNE" and rows[11]["reason"].startswith("DISCOG_FILLER (2.0%")
+
+    # 4a. Greek Tier B: 5/10 matched (50% < 60%) -> KEEP_LOW_DATA
+    gr_titles = [f"Τραγούδι {i:02d}" for i in range(1, 11)]
+    from crates.normalize import phonetic_key
+    gk = [phonetic_key(t) for t in gr_titles]
+    lb5 = {gk[i]: 100000 - i * 1000 for i in range(5)}
+    rows, _ = run("B_G4A", cr_gr_b, "Ελληνας Α", gr_titles, pop(lb=lb5, top1_lb=100000))
+    assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
+
+    # 4b. Greek Tier B: 7/10 matched (70%): 6% stays KEEP (>= 5%), 3% is PRUNE
+    lb7 = {gk[i]: 100000 - i * 10000 for i in range(5)}
+    lb7[gk[5]] = 6000
+    lb7[gk[6]] = 3000
+    rows, _ = run("B_G4B", cr_gr_b, "Ελληνας Β", gr_titles, pop(lb=lb7, top1_lb=100000))
+    assert rows[5]["decision"] == "KEEP" and rows[5]["reason"].startswith("KEEP_SAFE")
+    assert rows[6]["decision"] == "PRUNE" and rows[6]["reason"].startswith("DISCOG_FILLER")
+    assert all(r["decision"] == "KEEP" and r["reason"] == "UNRECOGNIZED_SAFE" for r in rows[7:])
+
+def test_09_pinned_tracks_toggle_protection_and_persistence(env_fixture):
+    c: TestClient = env_fixture["client"]
+    settings: Settings = env_fixture["settings"]
+    h = {"Origin": "https://crates.kampisellis.com"}
+
+    assert not settings.pinned_path.exists()
+    assert c.get("/api/pinned").json()["count"] == 0
+
+    # Pinning a PRUNE-marked track in B0 creates pinned.json and flips it to KEEP (KEEP_PINNED)
+    rp = c.post(
+        "/api/pinned/toggle",
+        headers=h,
+        json={
+            "artist": "Portishead",
+            "title": "Glory Box",
+            "batch_id": "B0",
+            "track_id": "2",
+        },
+    )
+    assert rp.status_code == 200
+    body = rp.json()
+    assert body["pinned"] is True
+    assert body["pinned_count"] == 1
+    assert body["flipped_to_keep"] is True
+    assert body["prune_marked"] == 0
+    assert settings.pinned_path.is_file()
+
+    # Bulk artist PRUNE must skip pinned tracks
+    rb = c.post(
+        "/api/batches/B0/prune-artist",
+        headers=h,
+        json={
+            "crate_rel": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop",
+            "artist": "Portishead",
+            "decision": "PRUNE",
+        },
+    )
+    assert rb.status_code == 200
+    assert rb.json()["changed"] == 0 and rb.json()["protected_pinned"] == 1
+
+    # Pinned tracks must never be proposed for PRUNE by short/noise/bloat rules
+    bdir = settings.curation_dir / "B_PIN"
+    bdir.mkdir(parents=True)
+    cr = "Ξένα/01_Rock & Classic Rock"
+    inv_rows = [
+        {
+            "track_id": "101", "crate_rel": cr, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "32.0", "artist": "Portishead", "title": "Glory Box (Demo)",
+            "source": "s", "artist_crate_cnt": "1", "flags": "",
+        },
+    ]
+    for i in range(15):
+        inv_rows.append({
+            "track_id": str(200 + i), "crate_rel": cr, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Mega Band", "title": f"Cut {i}",
+            "source": "s", "artist_crate_cnt": "15", "flags": "",
+        })
+    # Pin low-popularity deep cut #14 of Mega Band
+    rp2 = c.post("/api/pinned/toggle", headers=h, json={"artist": "Mega Band", "title": "Cut 14"})
+    assert rp2.status_code == 200 and rp2.json()["pinned"] is True
+
+    from crates.services.tsv_io import read_tsv, write_tsv
+    write_tsv(
+        bdir / "B_PIN_inventory.tsv",
+        ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+        inv_rows,
+    )
+    fake_pop = {
+        "lb_tracks": {f"cut {i}": (100000 - i * 3000 if i < 8 else 1500) for i in range(15)},
+        "top1_lb": 100000,
+        "lfm_tracks": {},
+        "top1_lfm": 0,
+        "lfm_artist_names": ["Mega Band"],
+    }
+    with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", return_value=fake_pop):
+        generate_prune_proposals(settings, "B_PIN", [cr], offline=False)
+
+    out = {r["track_id"]: r for r in read_tsv(bdir / "B_PIN_prune.tsv")}
+    assert out["101"]["decision"] == "KEEP" and out["101"]["reason"] == "KEEP_PINNED"
+    assert out["214"]["decision"] == "KEEP" and out["214"]["reason"] == "KEEP_PINNED"
+    assert out["213"]["decision"] == "PRUNE" and out["213"]["reason"].startswith("DISCOG_FILLER")
+
+    # Unpin removes from pinned.json
+    ru = c.post("/api/pinned/toggle", headers=h, json={"artist": "Mega Band", "title": "Cut 14"})
+    assert ru.status_code == 200 and ru.json()["pinned"] is False and ru.json()["pinned_count"] == 1

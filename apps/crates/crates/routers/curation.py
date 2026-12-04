@@ -10,6 +10,8 @@ from . import VIEW_HELPERS
 from ..services.curation import (
     get_batch_detail,
     list_batches,
+    load_pinned_map,
+    toggle_pinned_track,
     update_add_decisions,
     update_prune_by_artist,
     update_prune_decisions,
@@ -39,6 +41,14 @@ class ExecuteBatchBody(BaseModel):
     prune_only: bool = False
     start_drain_after: bool = True
     lossless_only: bool = False
+
+
+class PinToggleBody(BaseModel):
+    artist: str
+    title: str
+    pinned: bool | None = None
+    batch_id: str = ""
+    track_id: str = ""
 
 
 @router.get("/curation", response_class=HTMLResponse)
@@ -170,3 +180,25 @@ def undo_batch_api(request: Request, batch_id: str):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except JobConflictError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
+
+@router.get("/api/pinned")
+def list_pinned_api(request: Request):
+    items = load_pinned_map(request.app.state.settings)
+    return {"ok": True, "count": len(items), "items": items}
+
+
+@router.post("/api/pinned/toggle")
+def toggle_pinned_api(request: Request, body: PinToggleBody):
+    try:
+        res = toggle_pinned_track(
+            request.app.state.settings,
+            artist=body.artist,
+            title=body.title,
+            pinned=body.pinned,
+            batch_id=body.batch_id,
+            track_id=body.track_id,
+        )
+        return {"ok": True, **res}
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)

@@ -7,7 +7,7 @@ import re
 _LEADING_NUM_RE = re.compile(r"^\d+_")
 _SYSTEMD_TS_RE = re.compile(r"^([A-Za-z]{3})\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})")
 _ISO_DT_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}:\d{2}))?")
-_KEEP_TOP_TAG_RE = re.compile(r"^KEEP_TOP\s*\(([^)]+)\)$", re.IGNORECASE)
+_REASON_PAREN_RE = re.compile(r"^([A-Z0-9_]+)\s*\(([^)]+)\)$")
 
 _WEEKDAYS_EL = {
     "Mon": "Δευ",
@@ -28,12 +28,19 @@ _PRUNE_REASON_MAP = {
     "SHORT<90s": "Μικρό (<1:30)",
     "CROSS_CRATE_DUP": "Διπλότυπο",
     "SAME_CRATE_DUP": "Διπλότυπο",
+    "NON_STUDIO_DUP": "Μη-studio διπλότυπο",
     "REVIEW_BLOAT": "Προς έλεγχο",
     "VA_OR_LOW_VALUE": "Συλλογή / Χαμηλή αξία",
     "VA_SINGLE": "Μεμονωμένο VA",
-    "CORE_DJ": "CoreDJ",
+    "CORE_DJ": "Διατήρηση (legacy)",
     "KEEP": "Διατήρηση",
     "KEEP_TOP": "Δημοφιλές",
+    "KEEP_POPULAR": "Δημοφιλές",
+    "KEEP_SAFE": "Ασφαλής διατήρηση",
+    "KEEP_LOW_DATA": "Ασφαλής διατήρηση (ελλιπή δεδομένα)",
+    "UNRECOGNIZED_SAFE": "Ασφαλής διατήρηση (μη αναγνωρισμένο)",
+    "KEEP_AUTHORITY": "Επιλογή αναφοράς",
+    "KEEP_PINNED": "Καρφιτσωμένο",
 }
 
 _REJECTED_REASON_MAP = {
@@ -149,13 +156,18 @@ def _map_prune_token(token: str) -> str:
     if not t:
         return ""
     if t.startswith("CROSS_CRATE_DUP"):
+        if "-> keep in " in t:
+            winner = t.split("-> keep in ", 1)[1].strip()
+            return f"Διπλότυπο (μένει: {short_crate_name(winner)})"
         return "Διπλότυπο"
-    m = _KEEP_TOP_TAG_RE.match(t)
+    m = _REASON_PAREN_RE.match(t)
     if m:
-        tag = m.group(1).strip()
-        if tag.lower() == "authority":
+        code = m.group(1).upper()
+        detail = m.group(2).strip()
+        if code == "KEEP_TOP" and detail.lower() == "authority":
             return "Επιλογή αναφοράς"
-        return f"Δημοφιλές ({tag})"
+        base = _PRUNE_REASON_MAP.get(code, code)
+        return f"{base} ({detail})"
     return _PRUNE_REASON_MAP.get(t, t)
 
 

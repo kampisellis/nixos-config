@@ -80,6 +80,37 @@ SHORT_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 
+REMIX_EXEMPT_CRATE_PREFIXES = ("Ξένα/07_Electronic - Club/",)
+REMIX_EXEMPT_CRATES = frozenset({"Ξένα/06_Reggae - Dub - Ska"})
+
+# Studio remasters / album remixes, e.g. "(Remix 2019)", "(2018 Remix)", "(Remastered 2011)"
+YEAR_REMIX_RE = re.compile(
+    r"\b((19|20)\d{2}\s+remix|remix\s+(19|20)\d{2}|remaster(ed)?)\b",
+    re.IGNORECASE,
+)
+
+HARD_NOISE_TOKEN_RE = re.compile(
+    r"\b(skit|interlude|commentary|interview|spoken\s*word|spoken|karaoke|hidden\s*track|"
+    r"silence|rough\s*mix|demo|dj\s*tool|acapella)\b",
+    re.IGNORECASE,
+)
+
+FULL_TITLE_NOISE_RE = re.compile(
+    r"^\s*(intro|outro|skit|interlude|prelude|silence)\s*$",
+    re.IGNORECASE,
+)
+
+SHORT_SKIT_KEYWORD_RE = re.compile(
+    r"\b(skit|intro|outro|interlude|prelude|commentary|interview|spoken|silence)\b",
+    re.IGNORECASE,
+)
+
+VERSION_TAG_RE = re.compile(
+    r"\b(live|unplugged|acoustic|alternate|alt\s*take|remix|rmx|club\s*mix|radio\s*edit|"
+    r"instrumental|extended|dub)\b",
+    re.IGNORECASE,
+)
+
 PRUNE_TSV_FIELDS = [
     "decision", "tier", "quality", "dur", "art_cnt", "artist", "title", "reason", "crate_rel", "track_id",
 ]
@@ -136,6 +167,10 @@ class Settings:
     @property
     def authority_seeds_path(self) -> Path:
         return self.curation_dir / "authority_seeds.json"
+
+    @property
+    def pinned_path(self) -> Path:
+        return self.curation_dir / "pinned.json"
 
     @property
     def discover_cache_path(self) -> Path:

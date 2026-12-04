@@ -140,10 +140,10 @@
     </div>
 
     <div class="card">
-      <div class="card-title">CoreDJ</div>
-      <div class="kpi-val">{{ v.format_number(data.library.coredj) }}</div>
+      <div class="card-title">Καλλιτέχνες &amp; Καραντίνα</div>
+      <div class="kpi-val">{{ v.format_number(data.library.artists) }}</div>
       <div class="kpi-sub">
-        {{ v.format_number(data.library.catalog) }} Catalog{% if data.library.pruned > 0 %} · {{ data.library.pruned }} σε καραντίνα{% endif %}
+        {{ v.format_number(data.library.pruned) }} σε καραντίνα{% if data.library.queued > 0 %} · {{ v.format_number(data.library.queued) }} σε αναμονή{% endif %}
       </div>
     </div>
   </div>

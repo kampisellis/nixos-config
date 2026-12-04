@@ -73,6 +73,7 @@ def get_overview_stats(settings: Settings) -> dict:
         "m4a": 0,
         "coredj": 0,
         "catalog": 0,
+        "artists": 0,
         "pruned": 0,
         "queued": 0,
         "needs_review": 0,
@@ -93,6 +94,7 @@ def get_overview_stats(settings: Settings) -> dict:
               coalesce(sum(case when dest_path != '' and upper(coalesce(quality,'')) = 'M4A' then 1 else 0 end), 0) AS m4a,
               coalesce(sum(case when dest_path != '' and tier = 'CoreDJ' then 1 else 0 end), 0) AS coredj,
               coalesce(sum(case when dest_path != '' and tier != 'CoreDJ' then 1 else 0 end), 0) AS catalog,
+              count(distinct case when dest_path != '' and trim(coalesce(artist,'')) != '' then artist end) AS artists,
               coalesce(sum(case when status = 'PRUNED' then 1 else 0 end), 0) AS pruned,
               coalesce(sum(case when status = 'QUEUED' then 1 else 0 end), 0) AS queued,
               coalesce(sum(case when status = 'NEEDS_CRATE_REVIEW' then 1 else 0 end), 0) AS needs_review
@@ -144,13 +146,11 @@ def get_crates_overview(settings: Settings) -> list[dict]:
                 """
             ):
                 cr = row["crate_rel"]
-                tier = row["tier"] or "Catalog"
-                if tier != "CoreDJ":
-                    bloat_artists_by_crate[cr][(row["artist"] or "").strip()] += 1
-                    dur = float(row["duration_sec"] or 0.0)
-                    title = row["title"] or ""
-                    if (0 < dur < 90.0) or TITLE_NOISE_RE.search(title):
-                        noise_by_crate[cr] += 1
+                bloat_artists_by_crate[cr][(row["artist"] or "").strip()] += 1
+                dur = float(row["duration_sec"] or 0.0)
+                title = row["title"] or ""
+                if (0 < dur < 45.0) or TITLE_NOISE_RE.search(title):
+                    noise_by_crate[cr] += 1
         finally:
             conn.close()
 
@@ -224,7 +224,7 @@ def search_tracks(
                    duration_sec, status, mb_album, source
             FROM tracks
             WHERE {where_sql}
-            ORDER BY case when tier='CoreDJ' then 0 else 1 end, artist COLLATE NOCASE, title COLLATE NOCASE
+            ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE
             LIMIT ? OFFSET ?
             """,
             (*params, limit, offset),

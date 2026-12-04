@@ -9,11 +9,103 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..config import ADD_TSV_FIELDS, PRUNE_TSV_FIELDS, TIER_C_CRATES, Settings
+from ..normalize import track_norm_key
 from .catalog import load_crates_schema
-from .tsv_io import read_tsv, write_tsv
+from .tsv_io import atomic_write_text, read_tsv, write_tsv
 from .wishlist import read_backlog
 
 BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$")
+
+
+def load_pinned_map(settings: Settings) -> dict[str, dict]:
+    """Load _tools/curation/pinned.json as {norm_key: {artist, title, pinned_at}}."""
+    path = settings.pinned_path
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: dict[str, dict] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                a = str(v.get("artist") or "").strip()
+                t = str(v.get("title") or "").strip()
+                nk = track_norm_key(a, t) if (a and t) else str(k).strip()
+                if nk:
+                    out[nk] = {"artist": a, "title": t, "pinned_at": str(v.get("pinned_at") or "")}
+            elif isinstance(k, str) and "||" in k:
+                out[k.strip()] = {"artist": "", "title": "", "pinned_at": ""}
+    elif isinstance(raw, list):
+        for it in raw:
+            if isinstance(it, dict) and it.get("artist") and it.get("title"):
+                a, t = str(it["artist"]).strip(), str(it["title"]).strip()
+                out[track_norm_key(a, t)] = {"artist": a, "title": t, "pinned_at": str(it.get("pinned_at") or "")}
+            elif isinstance(it, str) and "||" in it:
+                out[it.strip()] = {"artist": "", "title": "", "pinned_at": ""}
+    return out
+
+
+def load_pinned_keys(settings: Settings) -> set[str]:
+    return set(load_pinned_map(settings).keys())
+
+
+def toggle_pinned_track(
+    settings: Settings,
+    artist: str,
+    title: str,
+    pinned: bool | None = None,
+    batch_id: str = "",
+    track_id: str = "",
+) -> dict:
+    """Toggle or set a track in _tools/curation/pinned.json (atomic write, 0 DB migrations)."""
+    art = (artist or "").strip()
+    tit = (title or "").strip()
+    if not art or not tit:
+        raise ValueError("Απαιτούνται καλλιτέχνης και τίτλος για καρφίτσωμα.")
+    nk = track_norm_key(art, tit)
+    data = load_pinned_map(settings)
+    was_pinned = nk in data
+    now_pinned = (not was_pinned) if pinned is None else bool(pinned)
+
+    if now_pinned:
+        data[nk] = {
+            "artist": art,
+            "title": tit,
+            "pinned_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+    else:
+        data.pop(nk, None)
+
+    settings.curation_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(settings.pinned_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+    res: dict = {
+        "pinned": now_pinned,
+        "norm_key": nk,
+        "pinned_count": len(data),
+        "flipped_to_keep": False,
+        "prune_marked": None,
+    }
+    if now_pinned and batch_id.strip() and str(track_id).strip():
+        bid = validate_batch_id(batch_id)
+        prune_path = settings.curation_dir / bid / f"{bid}_prune.tsv"
+        if prune_path.is_file():
+            rows = read_tsv(prune_path)
+            tid_s = str(track_id).strip()
+            changed = False
+            for r in rows:
+                if str(r.get("track_id", "")) == tid_s and (r.get("decision") or "").upper() == "PRUNE":
+                    r["decision"] = "KEEP"
+                    r["reason"] = "KEEP_PINNED"
+                    changed = True
+                    break
+            if changed:
+                write_tsv(prune_path, _preserve_fields(rows, PRUNE_TSV_FIELDS), rows)
+                res["flipped_to_keep"] = True
+            res["prune_marked"] = sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE")
+    return res
 
 
 def validate_batch_id(batch_id: str) -> str:
@@ -182,9 +274,12 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
         except Exception:
             meta = {}
 
+    pinned_keys = load_pinned_keys(settings)
+
     # Build artist grouping for Prune review
     artist_groups_map: dict[tuple[str, str], dict] = {}
     for r in prune_rows:
+        r["is_pinned"] = track_norm_key(r.get("artist", ""), r.get("title", "")) in pinned_keys
         cr = r.get("crate_rel", "")
         art = r.get("artist", "")
         key = (cr, art)
@@ -192,22 +287,19 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
             "crate_rel": cr,
             "artist": art,
             "total": 0,
-            "coredj": 0,
-            "catalog_keep": 0,
-            "catalog_prune": 0,
+            "keep": 0,
+            "prune": 0,
         })
         grp["total"] += 1
         dec = (r.get("decision") or "KEEP").upper()
-        if (r.get("tier") or "") == "CoreDJ":
-            grp["coredj"] += 1
-        elif dec == "PRUNE":
-            grp["catalog_prune"] += 1
+        if dec == "PRUNE":
+            grp["prune"] += 1
         else:
-            grp["catalog_keep"] += 1
+            grp["keep"] += 1
 
     artist_groups = sorted(
         artist_groups_map.values(),
-        key=lambda g: (-g["catalog_prune"], -g["total"], g["artist"].casefold()),
+        key=lambda g: (-g["prune"], -g["total"], g["artist"].casefold()),
     )
 
     backlog = [b for b in read_backlog(settings) if b.get("batch_id") == bid]
@@ -224,6 +316,7 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
         "prune_total": len(prune_rows),
         "prune_marked": sum(1 for r in prune_rows if (r.get("decision") or "").upper() == "PRUNE"),
         "coredj_count": sum(1 for r in prune_rows if (r.get("tier") or "") == "CoreDJ"),
+        "pinned_count": len(pinned_keys),
         "artist_groups": artist_groups,
         "add_rows": add_rows,
         "add_total": len(add_rows),
@@ -264,10 +357,6 @@ def update_prune_decisions(
         if dec not in {"KEEP", "PRUNE"} or tid not in by_tid:
             continue
         row = by_tid[tid]
-        is_core = (row.get("tier") or "") == "CoreDJ"
-        if is_core and dec == "PRUNE" and not allow_coredj_single:
-            protected_skipped += 1
-            continue
         if (row.get("decision") or "").upper() != dec:
             row["decision"] = dec
             if upd.get("reason"):
@@ -292,7 +381,7 @@ def update_prune_by_artist(
     artist: str,
     decision: str,
 ) -> dict:
-    """Bulk-toggle KEEP / PRUNE for Catalog tracks of an artist in a crate (CoreDJ is NEVER flipped)."""
+    """Bulk-toggle KEEP / PRUNE for all tracks of an artist in a crate."""
     bid = validate_batch_id(batch_id)
     dec = (decision or "").strip().upper()
     if dec not in {"KEEP", "PRUNE"}:
@@ -303,14 +392,14 @@ def update_prune_by_artist(
         raise FileNotFoundError(f"Δεν βρέθηκε {prune_path.name}")
 
     rows = read_tsv(prune_path)
+    pinned_keys = load_pinned_keys(settings) if dec == "PRUNE" else set()
     changed = 0
-    protected = 0
+    protected_pinned = 0
     for r in rows:
         if r.get("crate_rel", "") != crate_rel or r.get("artist", "") != artist:
             continue
-        if (r.get("tier") or "") == "CoreDJ":
-            if dec == "PRUNE":
-                protected += 1
+        if dec == "PRUNE" and track_norm_key(r.get("artist", ""), r.get("title", "")) in pinned_keys:
+            protected_pinned += 1
             continue
         if (r.get("decision") or "").upper() != dec:
             r["decision"] = dec
@@ -321,7 +410,8 @@ def update_prune_by_artist(
 
     return {
         "changed": changed,
-        "protected_coredj": protected,
+        "protected_coredj": 0,
+        "protected_pinned": protected_pinned,
         "prune_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE"),
     }
 

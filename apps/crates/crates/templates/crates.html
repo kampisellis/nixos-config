@@ -92,7 +92,7 @@
               <td>
                 <span class="crate-name" title="{{ c.crate_rel }}">{{ c.short_name }}</span>
               </td>
-              <td class="num" title="CoreDJ: {{ c.coredj }} · Καλλιτέχνες: {{ c.artists }}">
+              <td class="num" title="Καλλιτέχνες: {{ c.artists }}">
                 {{ v.format_number(c.total) }}
               </td>
               <td>
@@ -158,9 +158,8 @@
     body.innerHTML = "";
     for (const tr of data.items) {
       const row = document.createElement("tr");
-      const coreTag = tr.tier === "CoreDJ" ? ` <span class="tag" style="margin-left:6px">CoreDJ</span>` : "";
       row.innerHTML = `
-        <td><strong>${escapeHtml(tr.artist)}</strong>${coreTag}</td>
+        <td><strong>${escapeHtml(tr.artist)}</strong></td>
         <td>${escapeHtml(tr.title)}</td>
         <td class="text-2" title="${escapeHtml(tr.crate_rel)}">${escapeHtml(shortCrateName(tr.crate_rel))}</td>
         <td class="${tr.quality === 'FLAC' ? '' : 'muted'}">${escapeHtml(tr.quality || '—')}</td>
