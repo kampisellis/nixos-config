@@ -8,13 +8,14 @@ from collections import Counter, defaultdict
 
 from ..config import (
     CRATE_TIERS,
+    EXCLUDED_CURATION_CRATES,
     MEGA_ROCK_CRATES,
-    TIER_C_CRATES,
-    TITLE_NOISE_RE,
+    SHORT_SKIT_KEYWORD_RE,
     Settings,
     open_db_ro,
 )
 from ..normalize import find_near_matches, has_greek, track_norm_key
+from .prune_proposals import is_hard_noise_title
 
 
 def load_crates_schema(settings: Settings) -> list[dict]:
@@ -45,7 +46,7 @@ def load_crates_schema(settings: Settings) -> list[dict]:
             "genre": c.get("genre", ""),
             "rhythm": canon_grp,
             "tier": tier,
-            "locked": False,
+            "locked": cr in EXCLUDED_CURATION_CRATES,
             "group_label": "Ελληνικά" if cr.startswith("Ελληνικά/") else ("Ξένα" if cr.startswith("Ξένα/") else "Έλεγχος"),
         })
     return out
@@ -149,7 +150,11 @@ def get_crates_overview(settings: Settings) -> list[dict]:
                 bloat_artists_by_crate[cr][(row["artist"] or "").strip()] += 1
                 dur = float(row["duration_sec"] or 0.0)
                 title = row["title"] or ""
-                if (0 < dur < 45.0) or TITLE_NOISE_RE.search(title):
+                if (
+                    (0 < dur < 45.0)
+                    or (45.0 <= dur < 90.0 and bool(SHORT_SKIT_KEYWORD_RE.search(title)))
+                    or is_hard_noise_title(title)
+                ):
                     noise_by_crate[cr] += 1
         finally:
             conn.close()
@@ -233,7 +238,7 @@ def search_tracks(
         for r in rows:
             d = dict(r)
             d["crate_tier"] = CRATE_TIERS.get(d["crate_rel"], "C")
-            d["crate_locked"] = d["crate_rel"] in TIER_C_CRATES
+            d["crate_locked"] = d["crate_rel"] in EXCLUDED_CURATION_CRATES
             items.append(d)
         return {"total": total, "items": items, "limit": limit, "offset": offset}
     finally:

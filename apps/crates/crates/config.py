@@ -17,6 +17,8 @@ MEGA_ROCK_CRATES = frozenset({
     "Ξένα/01_Rock & Classic Rock",
     "Ελληνικά/04_Ελληνικό Ροκ",
 })
+EXCLUDED_CURATION_CRATES = frozenset({"_Προς_Έλεγχο"})
+LASTFM_FATAL_ERRORS = frozenset({10, 26, 33})
 
 CRATE_TIERS: dict[str, str] = {
     # Tier A (12)

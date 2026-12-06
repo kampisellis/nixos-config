@@ -274,7 +274,11 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
 
     crates_data = c.get("/api/crates").json()["crates"]
     assert len(crates_data) == 41
-    assert all(not x["locked"] for x in crates_data)
+    music_crates = [x for x in crates_data if x["crate_rel"] != "_Προς_Έλεγχο"]
+    staging_crates = [x for x in crates_data if x["crate_rel"] == "_Προς_Έλεγχο"]
+    assert len(music_crates) == 40
+    assert all(not x["locked"] for x in music_crates)
+    assert len(staging_crates) == 1 and staging_crates[0]["locked"] is True
 
     # Previously locked Tier C crates are now allowed for manual batch curation
     res_c = validate_batch_crates(
@@ -283,11 +287,15 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
     )
     assert res_c == ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"]
 
+    # _Προς_Έλεγχο staging crate must still be rejected
+    r_stg = c.post("/api/batches/create", headers=h, json={"crates": ["_Προς_Έλεγχο"]})
+    assert r_stg.status_code == 400
+
     # Reject >15 crates or 0 crates
     r_0 = c.post("/api/batches/create", headers=h, json={"crates": []})
     assert r_0.status_code == 400
 
-    sixteen = [x["crate_rel"] for x in crates_data][:16]
+    sixteen = [x["crate_rel"] for x in music_crates][:16]
     r_16 = c.post("/api/batches/create", headers=h, json={"crates": sixteen})
     assert r_16.status_code == 400
 
@@ -729,3 +737,242 @@ def test_09_pinned_tracks_toggle_protection_and_persistence(env_fixture):
     # Unpin removes from pinned.json
     ru = c.post("/api/pinned/toggle", headers=h, json={"artist": "Mega Band", "title": "Cut 14"})
     assert ru.status_code == 200 and ru.json()["pinned"] is False and ru.json()["pinned_count"] == 1
+
+
+def test_10_lastfm_circuit_breaker_and_no_mb_cache_poisoning(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.normalize import phonetic_key
+    from crates.services.tsv_io import write_tsv
+
+    cr = "Ξένα/01_Rock & Classic Rock"
+    bdir = settings.curation_dir / "B_CB"
+    bdir.mkdir(parents=True)
+
+    inv_rows = []
+    for art_idx, art in enumerate(["Alpha Band", "Beta Band"], start=1):
+        for i in range(15):
+            inv_rows.append({
+                "track_id": str(art_idx * 100 + i),
+                "crate_rel": cr,
+                "tier": "Catalog",
+                "quality": "MP3",
+                "duration_sec": "210.0",
+                "artist": art,
+                "title": f"Song {i:02d}",
+                "source": "s",
+                "artist_crate_cnt": "15",
+                "flags": "",
+            })
+    write_tsv(
+        bdir / "B_CB_inventory.tsv",
+        ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+        inv_rows,
+    )
+
+    lfm_calls: list[str] = []
+    sleeps: list[float] = []
+    logs: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_get(self, url, params=None, timeout=12):
+        if "musicbrainz.org" in url:
+            q = (params or {}).get("query", "")
+            if "Alpha Band" in q:
+                return FakeResp(503, {"error": "busy"})
+            return FakeResp(200, {"artists": [{"id": "mbid-beta", "name": "Beta Band", "aliases": []}]})
+        if "listenbrainz.org" in url:
+            # Return >300 items to verify trim + strong popularity for Beta Band
+            recs = [
+                {
+                    "recording_name": f"Song {i:02d}" if i < 10 else f"Extra {i}",
+                    "recording_mbid": f"r-{i}",
+                    "total_user_count": 10000 - i * 10,
+                    "length": 200000,
+                    "huge_extra_blob": "x" * 50,
+                }
+                for i in range(320)
+            ]
+            return FakeResp(200, recs)
+        if "audioscrobbler.com" in url:
+            lfm_calls.append((params or {}).get("method", ""))
+            return FakeResp(200, {"error": 33, "message": "Pro Required"})
+        return FakeResp(404, {})
+
+    with mock.patch("crates.services.prune_proposals.requests.Session.get", fake_get), \
+         mock.patch("crates.services.prune_proposals.time.sleep", side_effect=lambda s: sleeps.append(s)), \
+         mock.patch("crates.services.prune_proposals.read_credential_key", return_value="fake-lfm-key"):
+        generate_prune_proposals(settings, "B_CB", [cr], offline=False, log_cb=logs.append)
+
+    # Last.fm circuit-breaker: only ONE HTTP call across 2 bloat artists + unmatched track.getInfo
+    assert len(lfm_calls) == 1
+    assert any("Last.fm disabled for this run (API error 33" in ln for ln in logs)
+
+    cache = json.loads(settings.discover_cache_path.read_text(encoding="utf-8"))
+    # No MB cache poisoning on HTTP 503 for Alpha Band
+    assert f"crates_mb_art|{phonetic_key('Alpha Band')}" not in cache
+    # Beta Band LB cache is trimmed to 300 items with only the 4 essential keys
+    lb_cached = cache[f"lb_artist_top|mbid-beta"]
+    assert len(lb_cached) == 300
+    assert set(lb_cached[0].keys()) == {"recording_name", "recording_mbid", "total_user_count", "length"}
+    # No Last.fm error or -1 miss entries written to cache
+    assert not any("lfm" in k.lower() for k in cache)
+
+
+def test_11_all_greek_threshold_strict_gate_and_pinned_beats_cross_dup(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.normalize import phonetic_key
+    from crates.services.curation import toggle_pinned_track
+    from crates.services.tsv_io import read_tsv, write_tsv
+
+    cr_gr_hh = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"
+    cr_en = "Ξένα/01_Rock & Classic Rock"
+    cr_pop = "Ξένα/02_Pop & 80s-90s Classics"
+    bdir = settings.curation_dir / "B_RULES"
+    bdir.mkdir(parents=True)
+
+    # Pin a track that has CROSS_CRATE_DUP flag and lower quality than the other crate copy
+    toggle_pinned_track(settings, artist="Shared Star", title="Pinned Cross Song", pinned=True)
+
+    inv_rows = [
+        {
+            "track_id": "1", "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Shared Star", "title": "Pinned Cross Song",
+            "source": "s", "artist_crate_cnt": "1", "flags": f"CROSS_CRATE_DUP:{cr_pop}",
+        },
+        {
+            "track_id": "2", "crate_rel": cr_pop, "tier": "Catalog", "quality": "FLAC",
+            "duration_sec": "210.0", "artist": "Shared Star", "title": "Pinned Cross Song",
+            "source": "s", "artist_crate_cnt": "1", "flags": f"CROSS_CRATE_DUP:{cr_en}",
+        },
+    ]
+    # Greek Hip-Hop artist with 10 tracks: 6 matched (60% -> gate passes), one at 6% (stays KEEP because Greek thresh is 5%)
+    gr_titles = [f"Ραπ Κομμάτι {i:02d}" for i in range(10)]
+    for i, t in enumerate(gr_titles):
+        inv_rows.append({
+            "track_id": str(10 + i), "crate_rel": cr_gr_hh, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Έλληνας MC", "title": t,
+            "source": "s", "artist_crate_cnt": "10", "flags": "",
+        })
+    # Foreign artist with 20 tracks, only 5 matched (25% < 40%): must stay KEEP_LOW_DATA (no >=5 bypass)
+    for i in range(20):
+        inv_rows.append({
+            "track_id": str(50 + i), "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Sparse Foreign", "title": f"Cut {i:02d}",
+            "source": "s", "artist_crate_cnt": "20", "flags": "",
+        })
+
+    write_tsv(
+        bdir / "B_RULES_inventory.tsv",
+        ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+        inv_rows,
+    )
+
+    gk = [phonetic_key(t) for t in gr_titles]
+    gr_pop = {
+        "lb_tracks": {
+            gk[0]: 100000, gk[1]: 90000, gk[2]: 80000, gk[3]: 70000, gk[4]: 60000,
+            gk[5]: 6000,  # 6% >= 5% Greek threshold -> KEEP_SAFE
+        },
+        "top1_lb": 100000, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": ["Έλληνας MC"],
+    }
+    sparse_pop = {
+        "lb_tracks": {f"cut {i:02d}": 100000 - i * 1000 for i in range(5)},
+        "top1_lb": 100000, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": ["Sparse Foreign"],
+    }
+
+    def _mock_pop(artist, sess, cache, lfm_key):
+        return gr_pop if artist == "Έλληνας MC" else sparse_pop
+
+    with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", side_effect=_mock_pop):
+        generate_prune_proposals(settings, "B_RULES", [cr_gr_hh, cr_en, cr_pop], offline=False)
+
+    out = {r["track_id"]: r for r in read_tsv(bdir / "B_RULES_prune.tsv")}
+    # Pinned track wins over CROSS_CRATE_DUP
+    assert out["1"]["decision"] == "KEEP" and out["1"]["reason"] == "KEEP_PINNED"
+    # Greek Hip-Hop uses 5% threshold -> 6% stays KEEP
+    assert out["15"]["decision"] == "KEEP" and out["15"]["reason"].startswith("KEEP_SAFE")
+    # 5/20 = 25% (<40%) gets KEEP_LOW_DATA
+    assert all(out[str(50 + i)]["decision"] == "KEEP" and out[str(50 + i)]["reason"] == "KEEP_LOW_DATA" for i in range(20))
+
+
+def test_12_overview_kpi_noise_or_short_uses_hard_rules(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.services.catalog import get_crates_overview
+
+    cr_rock = "Ξένα/01_Rock & Classic Rock"
+    conn = sqlite3.connect(str(env_fixture["db_path"]))
+    ts = "2026-12-01T10:00:00"
+    extra_rows = [
+        ("opus||live is life", "Opus", "Live Is Life", "Ξένα", "Rock", "Rock", "Catalog", cr_rock, "/tmp/r1.flac", "HAVE_LOSSLESS", "FLAC", 257.0, "", ts, ts),
+        ("alice deejay||better off alone", "Alice Deejay", "Better Off Alone (Signum Remix)", "Ξένα", "Rock", "Rock", "Catalog", cr_rock, "/tmp/r2.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 215.0, "", ts, ts),
+        ("maker||short skit", "Maker", "Interlude", "Ξένα", "Rock", "Rock", "Catalog", cr_rock, "/tmp/r3.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 38.0, "", ts, ts),
+        ("maker||karaoke", "Maker", "Song (Karaoke)", "Ξένα", "Rock", "Rock", "Catalog", cr_rock, "/tmp/r4.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 200.0, "", ts, ts),
+    ]
+    conn.executemany(
+        """
+        INSERT INTO tracks(norm_key, artist, title, language, genre, rhythm, tier, crate_rel, dest_path, status, quality, duration_sec, mb_album, created_at, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        extra_rows,
+    )
+    conn.commit()
+    conn.close()
+
+    by_crate = {x["crate_rel"]: x for x in get_crates_overview(settings)}
+    assert by_crate[cr_rock]["noise_or_short"] == 2
+
+
+def test_13_curation_add_target_crate_dropdown_and_update(env_fixture):
+    c: TestClient = env_fixture["client"]
+    settings: Settings = env_fixture["settings"]
+    from crates.services.tsv_io import read_tsv
+    h = {"Origin": "https://crates.kampisellis.com"}
+
+    bdir = settings.curation_dir / "B_ENT"
+    bdir.mkdir(parents=True)
+    tc0 = "Ελληνικά/01_Έντεχνο/01_Μπαλάντες & Βαλς-Ταγκό"
+    tc_new = "Ελληνικά/01_Έντεχνο/03_Ζεϊμπέκικα & Χασάπικα"
+    (bdir / "B_ENT_prune.tsv").write_text(
+        "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n",
+        encoding="utf-8",
+    )
+    (bdir / "B_ENT_add.tsv").write_text(
+        "decision\tverify\troute_check\ttarget_crate\tartist\ttitle\tmb_album_year\tmb_recording_id\tsources\tscore\twishlist_line\twhy\n"
+        f"ADD\tAUTHORITY_VERIFIED\tOK\t{tc0}\tΣωκράτης Μάλαμας\tΠεχλιβάνης\tΛαβύρινθος (2000)\t\tauthority:seed\t80.0\tΣωκράτης Μάλαμας - Πεχλιβάνης [Μπαλάντες & Βαλς-Ταγκό | Μπαλάντες & Βαλς-Ταγκό]\tgenre=Έντεχνο\n",
+        encoding="utf-8",
+    )
+
+    page = c.get("/curation?batch=B_ENT&sub=add")
+    assert page.status_code == 200
+    assert 'class="select add-crate-select"' in page.text
+    assert tc_new.replace("&", "&amp;") in page.text
+    assert "Επιβεβαιωμένο" in page.text
+
+    # Update target_crate via API -> updates target_crate AND rebuilds wishlist_line
+    r_upd = c.post(
+        "/api/batches/B_ENT/add",
+        headers=h,
+        json={"updates": [{"index": 0, "target_crate": tc_new}]},
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["changed"] == 1
+
+    rows = read_tsv(bdir / "B_ENT_add.tsv")
+    assert rows[0]["target_crate"] == tc_new
+    assert rows[0]["wishlist_line"] == "Σωκράτης Μάλαμας - Πεχλιβάνης [Ζεϊμπέκικα & Χασάπικα | Ζεϊμπέκικα & Χασάπικα]"
+    assert rows[0]["route_check"] == "OK"
+
+    # Excluded _Προς_Έλεγχο target_crate is rejected
+    r_bad = c.post(
+        "/api/batches/B_ENT/add",
+        headers=h,
+        json={"updates": [{"index": 0, "target_crate": "_Προς_Έλεγχο"}]},
+    )
+    assert r_bad.status_code == 400

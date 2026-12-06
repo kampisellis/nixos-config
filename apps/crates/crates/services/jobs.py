@@ -307,7 +307,7 @@ class JobManager:
             try:
                 job.step = "1/3 Export inventory"
                 rc = self._run_cli_streaming(
-                    [self.settings.dj_curate_bin, "export", "--batch", bid, "--crates", crates_csv, "--allow-tier-c"],
+                    [self.settings.dj_curate_bin, "export", "--batch", bid, "--crates", crates_csv],
                     job,
                 )
                 if rc != 0:
@@ -329,7 +329,6 @@ class JobManager:
                     "--batch", bid,
                     "--crates", crates_csv,
                     "--top", str(top_n),
-                    "--allow-tier-c",
                 ]
                 if offline:
                     disc_cmd.append("--offline")

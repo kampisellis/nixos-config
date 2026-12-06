@@ -238,14 +238,29 @@
                       {% if r.sources %}{{ r.sources }}{% endif %}{% if r.sources and r.score %} · {% endif %}{% if r.score %}Score {{ r.score }}{% endif %}
                     </div>
                   {% endif %}
-                  {% if r.verify != 'MB_OK' or r.route_check != 'OK' %}
+                  {% if r.verify == 'AUTHORITY_VERIFIED' %}
+                    <div style="margin-top:4px">
+                      <span class="muted" style="font-size:11.5px">Επιβεβαιωμένο</span>
+                      {% if r.route_check != 'OK' %}<span class="pill-warn">{{ r.route_check }}</span>{% endif %}
+                    </div>
+                  {% elif r.verify != 'MB_OK' or r.route_check != 'OK' %}
                     <div style="margin-top:4px">
                       {% if r.verify != 'MB_OK' %}<span class="pill-warn">{{ r.verify }}</span>{% endif %}
                       {% if r.route_check != 'OK' %}<span class="pill-warn">{{ r.route_check }}</span>{% endif %}
                     </div>
                   {% endif %}
                 </td>
-                <td class="muted" title="{{ r.target_crate }}">{{ v.short_crate_name(r.target_crate) }}</td>
+                <td>
+                  {% if r.crate_options and r.crate_options|length > 1 %}
+                    <select class="select add-crate-select" data-idx="{{ loop.index0 }}" data-prev="{{ r.target_crate }}" style="max-width:210px;padding:3px 6px;font-size:12.5px" aria-label="Φάκελος">
+                      {% for opt in r.crate_options %}
+                        <option value="{{ opt }}" {% if opt == r.target_crate %}selected{% endif %}>{{ v.short_crate_name(opt) }}</option>
+                      {% endfor %}
+                    </select>
+                  {% else %}
+                    <span class="muted" title="{{ r.target_crate }}">{{ v.short_crate_name(r.target_crate) }}</span>
+                  {% endif %}
+                </td>
               </tr>
             {% endfor %}
           </tbody>
@@ -444,6 +459,25 @@
         btn.closest("tr").dataset.dec = next;
         document.getElementById("hdr-add-marked").textContent = res.add_marked;
       } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  });
+
+  // Target crate dropdown per Add row (for unified Greek genre batches)
+  document.querySelectorAll(".add-crate-select").forEach(selEl => {
+    selEl.onchange = async () => {
+      const prev = selEl.dataset.prev || "";
+      const nextCrate = selEl.value;
+      try {
+        await api(`/api/batches/${encodeURIComponent(batchId)}/add`, {
+          method: "POST",
+          body: JSON.stringify({ updates: [{ index: parseInt(selEl.dataset.idx, 10), target_crate: nextCrate }] }),
+        });
+        selEl.dataset.prev = nextCrate;
+        toast(`Ο φάκελος ενημερώθηκε σε ${window.CratesUI.shortCrateName(nextCrate)}.`);
+      } catch (err) {
+        selEl.value = prev;
         toast(err.message, true);
       }
     };

@@ -8,9 +8,9 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from ..config import ADD_TSV_FIELDS, PRUNE_TSV_FIELDS, Settings
+from ..config import ADD_TSV_FIELDS, EXCLUDED_CURATION_CRATES, PRUNE_TSV_FIELDS, Settings
 from ..normalize import track_norm_key
-from .catalog import load_crates_schema
+from .catalog import get_crate_meta_map, load_crates_schema
 from .tsv_io import atomic_write_text, read_tsv, write_tsv
 from .wishlist import read_backlog
 
@@ -115,8 +115,16 @@ def validate_batch_id(batch_id: str) -> str:
     return bid
 
 
+def discover_scope_key(crate_rel: str) -> str:
+    """Collapse Greek rhythm/substyle subfolders to their unified parent genre scope."""
+    parts = crate_rel.strip("/").split("/")
+    if len(parts) >= 3 and parts[0] == "Ελληνικά":
+        return "/".join(parts[:2])
+    return crate_rel.strip("/")
+
+
 def validate_batch_crates(settings: Settings, crates: list[str]) -> list[str]:
-    """Validate 1..15 crates against crates_schema.json."""
+    """Validate 1..15 non-excluded crates against crates_schema.json."""
     cleaned = [c.strip().strip("/") for c in crates if c and c.strip()]
     # Deduplicate preserving order
     unique: list[str] = []
@@ -129,6 +137,8 @@ def validate_batch_crates(settings: Settings, crates: list[str]) -> list[str]:
     for cr in unique:
         if cr not in known:
             raise ValueError(f"Άγνωστος φάκελος εκτός crates_schema.json: {cr}")
+        if cr in EXCLUDED_CURATION_CRATES:
+            raise ValueError(f"Ο staging φάκελος εξαιρείται από curation: {cr}")
     return unique
 
 
@@ -305,6 +315,18 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
     undo = _read_undo_info(settings, bid)
     crates = _infer_batch_crates(bdir, bid, prune_rows, add_rows, meta)
 
+    subfolders_by_scope: dict[str, list[str]] = defaultdict(list)
+    for c in load_crates_schema(settings):
+        cr_opt = c.get("crate_rel", "")
+        if cr_opt and cr_opt not in EXCLUDED_CURATION_CRATES:
+            subfolders_by_scope[discover_scope_key(cr_opt)].append(cr_opt)
+    for r in add_rows:
+        tc = (r.get("target_crate") or "").strip()
+        opts = list(subfolders_by_scope.get(discover_scope_key(tc), []))
+        if tc and tc not in opts:
+            opts.append(tc)
+        r["crate_options"] = opts
+
     return {
         "batch_id": bid,
         "origin": "Auto-Rules" if meta.get("origin") == "ui_auto" else "Agent-curated",
@@ -419,18 +441,28 @@ def update_add_decisions(
     batch_id: str,
     updates: list[dict],
 ) -> dict:
-    """Atomically toggle ADD / SKIP decisions in <batch>_add.tsv."""
+    """Atomically update ADD/SKIP decisions and/or target_crate (rebuilding wishlist_line) in <batch>_add.tsv."""
     bid = validate_batch_id(batch_id)
     add_path = settings.curation_dir / bid / f"{bid}_add.tsv"
     if not add_path.is_file():
         raise FileNotFoundError(f"Δεν βρέθηκε {add_path.name}")
 
     rows = read_tsv(add_path)
+    crate_meta: dict[str, tuple[str, str, str]] | None = None
     changed = 0
     for upd in updates:
         dec = str(upd.get("decision") or "").strip().upper()
-        if dec not in {"ADD", "SKIP"}:
+        has_dec = bool(dec)
+        if has_dec and dec not in {"ADD", "SKIP"}:
             continue
+        has_crate = "target_crate" in upd and upd.get("target_crate") is not None
+        new_tc = str(upd.get("target_crate") or "").strip() if has_crate else ""
+        if has_crate:
+            if crate_meta is None:
+                crate_meta = get_crate_meta_map(settings)
+            if not new_tc or new_tc not in crate_meta or new_tc in EXCLUDED_CURATION_CRATES:
+                raise ValueError(f"Μη έγκυρος φάκελος προορισμού: {new_tc}")
+
         idx = upd.get("index")
         target_row = None
         if isinstance(idx, int) and 0 <= idx < len(rows):
@@ -443,8 +475,25 @@ def update_add_decisions(
                 if r.get("artist", "") == art and r.get("title", "") == tit and (not tc or r.get("target_crate", "") == tc):
                     target_row = r
                     break
-        if target_row is not None and (target_row.get("decision") or "").upper() != dec:
+        if target_row is None:
+            continue
+        if has_dec and (target_row.get("decision") or "").upper() != dec:
             target_row["decision"] = dec
+            changed += 1
+        if has_crate and target_row.get("target_crate", "") != new_tc:
+            assert crate_meta is not None
+            _lang, genre, rhythm = crate_meta[new_tc]
+            art_r = (target_row.get("artist") or "").strip()
+            tit_r = (target_row.get("title") or "").strip()
+            if genre and rhythm:
+                wline = f"{art_r} - {tit_r} [{genre} | {rhythm}]"
+            elif genre:
+                wline = f"{art_r} - {tit_r} [{genre}]"
+            else:
+                wline = f"{art_r} - {tit_r}"
+            target_row["target_crate"] = new_tc
+            target_row["wishlist_line"] = wline
+            target_row["route_check"] = "OK"
             changed += 1
 
     if changed > 0:

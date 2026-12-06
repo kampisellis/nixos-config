@@ -46,6 +46,7 @@ _PRUNE_REASON_MAP = {
 _REJECTED_REASON_MAP = {
     "DUP_IN_DB": "Ήδη στη βιβλιοθήκη",
     "MB_MISS_AUTO_REJECT": "Δεν βρέθηκε στο MusicBrainz",
+    "DJ_FILTER_REJECTED": "Απορρίφθηκε (DJ φίλτρο)",
     "DUP_IN_WISHLIST": "Ήδη στο wishlist",
     "DUP_IN_BACKLOG": "Ήδη στο backlog",
     "TIER_C_LOCKED": "Κλειδωμένος φάκελος",
