@@ -30,6 +30,7 @@ from ..config import (
     open_db_ro,
 )
 from ..normalize import (
+    greek_to_greeklish,
     has_greek,
     is_needs_artist,
     loose_key,
@@ -243,10 +244,13 @@ def _artist_matches(want: str, got: str) -> bool:
     """Strict script-insensitive exact artist equality (prevents homonym/remix pollution)."""
     if not want or not got:
         return False
+    pk_gl = phonetic_key(greek_to_greeklish(want)) if has_greek(want) else ""
+    pk_got = phonetic_key(got)
     return (
         (loose_key(want) != "" and loose_key(want) == loose_key(got))
         or (slsk_greek_phonetic_key(want) != "" and slsk_greek_phonetic_key(want) == slsk_greek_phonetic_key(got))
-        or (phonetic_key(want) != "" and phonetic_key(want) == phonetic_key(got))
+        or (phonetic_key(want) != "" and phonetic_key(want) == pk_got)
+        or (pk_gl != "" and pk_gl == pk_got)
     )
 
 
@@ -271,34 +275,46 @@ def _fetch_deezer_artist_top(
             entry = cached_val
 
     if entry is None:
-        time.sleep(0.25)
-        try:
-            rs = sess.get(
-                "https://api.deezer.com/search/artist",
-                params={"q": artist, "limit": "10"},
-                timeout=12,
-            )
-            if rs.status_code == 200:
-                data = rs.json() or {}
-                cands = [
-                    a for a in (data.get("data") or [])
-                    if isinstance(a, dict) and _artist_matches(artist, str(a.get("name") or ""))
-                ]
-                if cands:
-                    best = max(cands, key=lambda a: int(a.get("nb_fan") or 0))
-                    entry = {
-                        "id": int(best.get("id") or 0),
-                        "name": str(best.get("name") or ""),
-                        "nb_fan": int(best.get("nb_fan") or 0),
-                    }
-                    if cache is not None:
-                        cache.set("deezer_artist", ak, entry, ok=True)
-                else:
-                    entry = {"id": 0, "name": "", "nb_fan": 0}
-                    if cache is not None:
-                        cache.set("deezer_artist", ak, entry, ok=False)
-        except Exception:
-            entry = None
+        queries = [artist]
+        if has_greek(artist):
+            gl = greek_to_greeklish(artist).strip()
+            if gl and gl.casefold() != artist.casefold():
+                queries.append(gl)
+        cands: list[dict] = []
+        any_200 = False
+        for idx_q, q_str in enumerate(queries):
+            if idx_q > 0 and max((int(a.get("nb_fan") or 0) for a in cands), default=0) >= 1000:
+                break
+            time.sleep(0.25)
+            try:
+                rs = sess.get(
+                    "https://api.deezer.com/search/artist",
+                    params={"q": q_str, "limit": "10"},
+                    timeout=12,
+                )
+                if rs.status_code == 200:
+                    any_200 = True
+                    data = rs.json() or {}
+                    cands.extend(
+                        a for a in (data.get("data") or [])
+                        if isinstance(a, dict) and _artist_matches(artist, str(a.get("name") or ""))
+                    )
+            except Exception:
+                pass
+        if any_200:
+            if cands:
+                best = max(cands, key=lambda a: int(a.get("nb_fan") or 0))
+                entry = {
+                    "id": int(best.get("id") or 0),
+                    "name": str(best.get("name") or ""),
+                    "nb_fan": int(best.get("nb_fan") or 0),
+                }
+                if cache is not None:
+                    cache.set("deezer_artist", ak, entry, ok=True)
+            else:
+                entry = {"id": 0, "name": "", "nb_fan": 0}
+                if cache is not None:
+                    cache.set("deezer_artist", ak, entry, ok=False)
 
     dz_id = int((entry or {}).get("id") or 0)
     if dz_id <= 0:

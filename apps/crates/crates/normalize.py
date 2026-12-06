@@ -32,6 +32,15 @@ _G2GR_SINGLE = {
     "j": "ξ", "k": "κ", "l": "λ", "m": "μ", "n": "ν", "o": "ο", "p": "π", "q": "θ", "r": "ρ",
     "s": "σ", "t": "τ", "u": "υ", "v": "β", "w": "ω", "x": "ξ", "y": "υ", "z": "ζ",
 }
+_GR2LAT_DIGRAPHS = [
+    ("ου", "ou"), ("αυ", "av"), ("ευ", "ev"), ("αι", "ai"), ("ει", "ei"), ("οι", "oi"), ("υι", "yi"),
+    ("μπ", "mp"), ("ντ", "nt"), ("γκ", "gk"), ("γγ", "ng"), ("τσ", "ts"), ("τζ", "tz"),
+]
+_GR2LAT_SINGLE = {
+    "α": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "θ": "th",
+    "ι": "i", "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ξ": "x", "ο": "o", "π": "p",
+    "ρ": "r", "σ": "s", "ς": "s", "τ": "t", "υ": "i", "φ": "f", "χ": "h", "ψ": "ps", "ω": "o",
+}
 
 
 def strip_accents(s: str) -> str:
@@ -108,6 +117,14 @@ def greeklish_to_greek(s: str) -> str:
             i += 1
     txt = "".join(out)
     return re.sub(r"σ(?=$|[^\w])", "ς", txt)
+
+
+def greek_to_greeklish(s: str) -> str:
+    """Transliterate Greek script to standard search-friendly Latin Greeklish (e.g. 'Haris Alexiou')."""
+    txt = strip_accents((s or "").lower())
+    for gr, lat in _GR2LAT_DIGRAPHS:
+        txt = txt.replace(gr, lat)
+    return "".join(_GR2LAT_SINGLE.get(ch, ch) for ch in txt)
 
 
 def loose_key(s: str) -> str:
