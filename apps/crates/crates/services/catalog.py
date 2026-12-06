@@ -92,7 +92,7 @@ def get_overview_stats(settings: Settings) -> dict:
               count(distinct case when dest_path != '' and trim(coalesce(artist,'')) != '' then artist end) AS artists,
               coalesce(sum(case when status = 'PRUNED' then 1 else 0 end), 0) AS pruned,
               coalesce(sum(case when status = 'QUEUED' then 1 else 0 end), 0) AS queued,
-              coalesce(sum(case when status = 'NEEDS_CRATE_REVIEW' then 1 else 0 end), 0) AS needs_review
+              coalesce(sum(case when dest_path != '' and crate_rel = '_Προς_Έλεγχο' then 1 else 0 end), 0) AS needs_review
             FROM tracks
             """
         ).fetchone()

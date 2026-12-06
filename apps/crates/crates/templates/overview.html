@@ -143,7 +143,7 @@
       <div class="card-title">Καλλιτέχνες &amp; Καραντίνα</div>
       <div class="kpi-val">{{ v.format_number(data.library.artists) }}</div>
       <div class="kpi-sub">
-        {{ v.format_number(data.library.pruned) }} σε καραντίνα{% if data.library.queued > 0 %} · {{ v.format_number(data.library.queued) }} σε αναμονή{% endif %}
+        {{ v.format_number(data.library.pruned) }} σε καραντίνα
       </div>
     </div>
   </div>
@@ -182,7 +182,8 @@
               </span>
             </td>
             <td class="text-2" title="{% for cr in b.crates %}{{ v.short_crate_name(cr) }}{% if not loop.last %}, {% endif %}{% endfor %}">
-              {{ b.crates|length }} {% if b.crates|length == 1 %}φάκελος{% else %}φάκελοι{% endif %}
+              <div>{{ b.crates|length }} {% if b.crates|length == 1 %}φάκελος{% else %}φάκελοι{% endif %}</div>
+              <div class="muted" style="font-size:11.5px;margin-top:2px">{{ v.format_short_crates(b.crates) }}</div>
             </td>
             <td class="num text-2">{{ b.prune_marked }} / {{ b.prune_total }}</td>
             <td class="num text-2">{{ b.add_marked }} / {{ b.add_total }}</td>
@@ -197,13 +198,23 @@
               {% endif %}
             </td>
             <td class="num">
-              {% if b.status == 'Draft' %}
-                <a class="btn btn-sm btn-primary" href="/curation?batch={{ b.batch_id }}">Έλεγχος &rarr;</a>
-              {% elif b.status == 'Draining' %}
-                <a class="btn btn-sm" href="/downloads">Παρακολούθηση &rarr;</a>
-              {% else %}
-                <a class="btn btn-sm btn-ghost" href="/curation?batch={{ b.batch_id }}">Προβολή &rarr;</a>
-              {% endif %}
+              <div class="row-flex" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap">
+                {% if b.status == 'Draft' %}
+                  <a class="btn btn-sm btn-primary" href="/curation?batch={{ b.batch_id }}">Έλεγχος &rarr;</a>
+                {% elif b.status == 'Draining' %}
+                  <a class="btn btn-sm" href="/downloads">Παρακολούθηση &rarr;</a>
+                {% else %}
+                  <a class="btn btn-sm btn-ghost" href="/curation?batch={{ b.batch_id }}">Προβολή &rarr;</a>
+                {% endif %}
+                <button type="button"
+                        class="btn btn-sm btn-ghost batch-del-btn"
+                        data-batch="{{ b.batch_id }}"
+                        data-status="{{ b.status }}"
+                        data-restorable="{{ b.undo.restorable }}"
+                        title="{% if b.status == 'Draft' %}Διαγραφή πρόχειρου batch{% else %}Αρχειοθέτηση batch (διατηρείται η καραντίνα){% endif %}">
+                  {% if b.status == 'Draft' %}Διαγραφή{% else %}Αρχειοθέτηση{% endif %}
+                </button>
+              </div>
             </td>
           </tr>
         {% else %}
@@ -214,4 +225,41 @@
       </tbody>
     </table>
   </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const { escapeHtml, api, toast, openConfirm } = window.CratesUI;
+  document.querySelectorAll(".batch-del-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const bid = btn.dataset.batch;
+      const isDraft = btn.dataset.status === "Draft";
+      const restorable = parseInt(btn.dataset.restorable || "0", 10);
+      const warnUndo = (!isDraft && restorable > 0)
+        ? `<p class="text-warn" style="margin-top:8px">Προσοχή: Υπάρχουν <strong>${restorable}</strong> κομμάτια σε καραντίνα με ενεργό Undo. Η αρχειοθέτηση δεν διαγράφει τα αρχεία καραντίνας, αλλά κρύβει το batch από τη λίστα (και το κουμπί Undo).</p>`
+        : "";
+      const body = isDraft
+        ? `<p>Θα διαγραφεί οριστικά το πρόχειρο batch <strong>${escapeHtml(bid)}</strong> (δεν επηρεάζεται η βιβλιοθήκη).</p>`
+        : `<p>Το batch <strong>${escapeHtml(bid)}</strong> θα μετακινηθεί στο αρχείο (<code>_archived</code>). Τα αρχεία καραντίνας παραμένουν ανέπαφα.</p>${warnUndo}`;
+      openConfirm({
+        title: `${isDraft ? "Διαγραφή" : "Αρχειοθέτηση"} Batch ${escapeHtml(bid)}`,
+        bodyHtml: body,
+        confirmLabel: isDraft ? "Διαγραφή" : "Αρχειοθέτηση",
+        danger: isDraft,
+        requireStep2: !isDraft && restorable > 0,
+        onConfirm: async () => {
+          try {
+            const res = await api(`/api/curation/${encodeURIComponent(bid)}`, { method: "DELETE" });
+            toast(res.action === "deleted" ? `Το batch ${bid} διαγράφηκε.` : `Το batch ${bid} αρχειοθετήθηκε.`);
+            window.location.reload();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        },
+      });
+    };
+  });
+})();
+</script>
 {% endblock %}

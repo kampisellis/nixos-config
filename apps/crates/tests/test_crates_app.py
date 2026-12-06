@@ -161,7 +161,7 @@ def env_fixture(tmp_path: Path, monkeypatch):
         INSERT INTO download_queue(norm_key, artist, title, target_crate, batch_id, source, status, attempts, created_at, updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)
         """,
-        ("goran bregovits||kalashnikov", "Goran Bregović", "Kalashnikov", "Ξένα/13_World - Balkan", "B0", "curation", "STALLED", 2, ts, ts),
+        ("goran bregovits||kalashnikov", "Goran Bregović", "Kalashnikov", "Ξένα/13_World - Balkan", "B_STALL", "curation", "STALLED", 2, ts, ts),
     )
     conn.commit()
     conn.close()
@@ -244,16 +244,47 @@ elif cmd == "queue-add":
     print(json.dumps({{"added": True, "duplicate": bool(matches), "id": qid, "norm_key": nk, "target_crate": tc, "matches": matches}}))
 elif cmd == "queue-remove":
     qid = _arg_val("--id")
+    raw_ids = _arg_val("--ids")
     nk = _arg_val("--norm-key")
+    batch = _arg_val("--batch")
+    status_f = _arg_val("--status").upper()
     conn = sqlite3.connect(str(db_path))
+    where = [f"status = '{{status_f}}'" if status_f in {{"PENDING", "STALLED"}} else "status IN ('PENDING', 'STALLED')"]
+    params = []
+    ids_list = []
     if qid:
-        cur = conn.execute("DELETE FROM download_queue WHERE id=?", (int(qid),))
-    else:
-        cur = conn.execute("DELETE FROM download_queue WHERE norm_key=?", (nk,))
+        ids_list.append(int(qid))
+    if raw_ids:
+        ids_list.extend(int(x) for x in raw_ids.split(",") if x.strip())
+    if ids_list:
+        where.append("id IN (" + ",".join("?" for _ in ids_list) + ")")
+        params.extend(ids_list)
+    if nk:
+        where.append("norm_key=?")
+        params.append(nk)
+    if batch:
+        where.append("batch_id=?")
+        params.append(batch)
+    cur = conn.execute(f"DELETE FROM download_queue WHERE {{' AND '.join(where)}}", tuple(params))
     conn.commit()
     deleted = int(cur.rowcount or 0)
     conn.close()
     print(json.dumps({{"removed": deleted > 0, "deleted": deleted}}))
+elif cmd == "move-track":
+    tid = int(_arg_val("--track-id"))
+    tc = _arg_val("--target-crate")
+    conn = sqlite3.connect(str(db_path))
+    row = conn.execute("SELECT crate_rel, quality, status FROM tracks WHERE id=?", (tid,)).fetchone()
+    if not row:
+        conn.close()
+        print("Track not found", file=sys.stderr)
+        sys.exit(1)
+    lang = "Ελληνικά" if tc.startswith("Ελληνικά/") else ("Ξένα" if tc.startswith("Ξένα/") else "")
+    new_st = "NEEDS_CRATE_REVIEW" if tc == "_Προς_Έλεγχο" else ("HAVE_LOSSLESS" if row[1] == "FLAC" else "HAVE_LOSSY_UPGRADE")
+    conn.execute("UPDATE tracks SET crate_rel=?, language=?, status=? WHERE id=?", (tc, lang, new_st, tid))
+    conn.commit()
+    conn.close()
+    print(json.dumps({{"moved": True, "track_id": tid, "from_crate": row[0], "to_crate": tc, "status": new_st}}, ensure_ascii=False))
 elif cmd == "queue-requeue":
     batch = _arg_val("--batch")
     conn = sqlite3.connect(str(db_path))
@@ -1132,3 +1163,227 @@ def test_13_curation_add_target_crate_dropdown_and_update(env_fixture):
         json={"updates": [{"index": 0, "target_crate": "_Προς_Έλεγχο"}]},
     )
     assert r_bad.status_code == 400
+
+
+def test_14_bulk_curation_readonly_guard_and_delete_archive(env_fixture):
+    c: TestClient = env_fixture["client"]
+    settings: Settings = env_fixture["settings"]
+    from crates.services.tsv_io import read_tsv
+    h = {"Origin": "https://crates.kampisellis.com"}
+
+    # Draft batch with 2 prune rows (one pinned) + 2 add rows
+    bdir = settings.curation_dir / "B_BULK"
+    bdir.mkdir(parents=True)
+    cr = "Ξένα/01_Classic, Psychedelic & Garage Rock"
+    (bdir / "B_BULK_prune.tsv").write_text(
+        "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n"
+        f"PRUNE\tCatalog\tMP3\t200.0\t1\tPortishead\tGlory Box\tDISCOG_FILLER\t{cr}\t10\n"
+        f"PRUNE\tCatalog\tMP3\t210.0\t1\tThe Doors\tRiders on the Storm\tLB_TAGS_NOISE\t{cr}\t11\n",
+        encoding="utf-8",
+    )
+    (bdir / "B_BULK_add.tsv").write_text(
+        "decision\tverify\troute_check\ttarget_crate\tartist\ttitle\tmb_album_year\tmb_recording_id\tsources\tscore\twishlist_line\twhy\n"
+        f"ADD\tMB_MISS\tDRIFT→{cr}\t{cr}\tArtist A\tSong A\tmb_no_official_studio_release\t\tauthority:seed\t70.0\tArtist A - Song A\tscore=70.0 · seed\n"
+        f"SKIP\tAUTHORITY_VERIFIED\tOK\t{cr}\tArtist B\tSong B\t1971\t\tauthority:seed\t90.0\tArtist B - Song B\tclassic\n",
+        encoding="utf-8",
+    )
+
+    # Pin track 10 -> bulk PRUNE must keep 10 and prune 11; first flip both KEEP then test PRUNE
+    c.post("/api/pinned/toggle", headers=h, json={"artist": "Portishead", "title": "Glory Box"})
+    rb_keep = c.post(
+        "/api/curation/B_BULK/bulk-decisions",
+        headers=h,
+        json={"kind": "prune", "decision": "KEEP", "track_ids": ["10", "11"]},
+    )
+    assert rb_keep.status_code == 200 and rb_keep.json()["changed"] == 2
+
+    rb_prune = c.post(
+        "/api/curation/B_BULK/bulk-decisions",
+        headers=h,
+        json={"kind": "prune", "decision": "PRUNE", "track_ids": ["10", "11"]},
+    )
+    assert rb_prune.status_code == 200
+    assert rb_prune.json()["protected_pinned"] == 1
+    assert rb_prune.json()["prune_marked"] == 1
+
+    rb_add = c.post(
+        "/api/curation/B_BULK/bulk-decisions",
+        headers=h,
+        json={"kind": "add", "decision": "ADD", "indices": [0, 1]},
+    )
+    assert rb_add.status_code == 200 and rb_add.json()["add_marked"] == 2
+    assert len(read_tsv(bdir / "B_BULK_add.tsv")) == 2
+
+    # Clean rendering check: no raw mb_no_official_studio_release or raw score=70.0
+    html = c.get("/curation?batch=B_BULK&sub=add").text
+    assert "mb_no_official_studio_release" not in html
+    assert "score=70.0" not in html
+    assert "Χωρίς αντιστοίχιση MB" in html
+    assert "Αλλαγή φακέλου" in html
+
+    # Applied batch (with undo_manifest in _Trash_Review) must enforce 409 read-only + safe archive
+    b_app = settings.curation_dir / "B_APP"
+    b_app.mkdir(parents=True)
+    (b_app / "B_APP_prune.tsv").write_text(
+        "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n"
+        f"PRUNE\tCatalog\tMP3\t200.0\t1\tPortishead\tGlory Box\tLB_TAGS_NOISE\t{cr}\t10\n",
+        encoding="utf-8",
+    )
+    (b_app / "B_APP_add.tsv").write_text(
+        "decision\tverify\troute_check\ttarget_crate\tartist\ttitle\tmb_album_year\tmb_recording_id\tsources\tscore\twishlist_line\twhy\n",
+        encoding="utf-8",
+    )
+    trash_b = settings.trash_pruned_root / "B_APP"
+    trash_b.mkdir(parents=True)
+    (trash_b / "undo_manifest.json").write_text(
+        json.dumps({"entries": [{"track_id": 10, "restored": False, "quarantine_until": "2027-01-05"}]}),
+        encoding="utf-8",
+    )
+
+    ro_html = c.get("/curation?batch=B_APP").text
+    assert "προβολή μόνο για ανάγνωση" in ro_html
+    assert 'class="toggle-btn toggle-prune-btn' not in ro_html
+    assert 'id="bulk-keep-visible-btn"' not in ro_html
+    assert 'id="btn-execute"' not in ro_html
+    assert c.post("/api/batches/B_APP/prune", headers=h, json={"updates": [{"track_id": "10", "decision": "KEEP"}]}).status_code == 409
+    assert c.post("/api/curation/B_APP/bulk-decisions", headers=h, json={"kind": "prune", "decision": "KEEP", "track_ids": ["10"]}).status_code == 409
+
+    # DELETE Draft batch deletes folder; DELETE Applied batch archives WITHOUT touching _Trash_Review
+    assert c.delete("/api/curation/B_BULK", headers=h).json()["action"] == "deleted"
+    assert not bdir.exists()
+
+    arch_res = c.delete("/api/curation/B_APP", headers=h)
+    assert arch_res.status_code == 200 and arch_res.json()["action"] == "archived"
+    assert not b_app.exists()
+    assert (settings.curation_dir / "_archived" / "B_APP").is_dir()
+    assert (trash_b / "undo_manifest.json").is_file()
+
+
+def test_15_job_cancel_history_clear_and_semicolon_crates(env_fixture):
+    c: TestClient = env_fixture["client"]
+    mock_log: Path = env_fixture["mock_log"]
+    h = {"Origin": "https://crates.kampisellis.com"}
+
+    crates_with_commas = [
+        "Ξένα/01_Classic, Psychedelic & Garage Rock",
+        "Ξένα/02_Alternative, Indie & New Wave",
+    ]
+    r = c.post(
+        "/api/batches/create",
+        headers=h,
+        json={"crates": crates_with_commas, "batch_id": "B_COMMA", "offline": True},
+    )
+    assert r.status_code == 200
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        if not c.get("/api/jobs").json()["pipeline_running"]:
+            break
+        time.sleep(0.05)
+
+    calls = mock_log.read_text(encoding="utf-8")
+    assert "Ξένα/01_Classic, Psychedelic & Garage Rock;Ξένα/02_Alternative, Indie & New Wave" in calls
+
+    # Cancel during active generate_prune_proposals loop via cancel_event
+    import threading
+    started = threading.Event()
+    def _slow_prune(settings, bid, crates, offline=False, log_cb=None, cancel_event=None):
+        started.set()
+        for _ in range(50):
+            if cancel_event is not None and cancel_event.is_set():
+                from crates.services.prune_proposals import PruneCancelledError
+                raise PruneCancelledError("cancelled in test")
+            time.sleep(0.05)
+        return {"total": 0, "proposed_prune": 0}
+
+    with mock.patch("crates.services.jobs.generate_prune_proposals", side_effect=_slow_prune):
+        rc = c.post("/api/batches/create", headers=h, json={"crates": crates_with_commas, "batch_id": "B_CAN", "offline": True})
+        assert rc.status_code == 200
+        assert started.wait(timeout=3.0)
+        rcan = c.post("/api/jobs/cancel", headers=h, json={})
+        assert rcan.status_code == 200 and rcan.json()["cancelling"] is True
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if not c.get("/api/jobs").json()["pipeline_running"]:
+                break
+            time.sleep(0.05)
+
+    st = c.get("/api/jobs").json()
+    assert st["pipeline_job"]["status"] == "cancelled"
+    assert not (env_fixture["curation_dir"] / "B_CAN").exists()
+
+    # Clear history
+    assert len(st["history"]) >= 1
+    rclr = c.post("/api/jobs/history/clear", headers=h, json={})
+    assert rclr.status_code == 200 and rclr.json()["remaining"] == 0
+
+
+def test_16_move_track_api_and_needs_review_overview(env_fixture):
+    c: TestClient = env_fixture["client"]
+    h = {"Origin": "https://crates.kampisellis.com"}
+    conn = sqlite3.connect(str(env_fixture["db_path"]))
+    ts = "2026-12-06T11:00:00"
+    conn.execute(
+        """INSERT INTO tracks(norm_key, artist, title, language, crate_rel, dest_path, status, quality, created_at, updated_at)
+           VALUES ('stg||one', 'Staging Art', 'Staging Track', 'Ξένα', '_Προς_Έλεγχο', '/tmp/s1.flac', 'NEEDS_CRATE_REVIEW', 'FLAC', ?, ?)""",
+        (ts, ts),
+    )
+    tid_stg = conn.execute("SELECT id FROM tracks WHERE norm_key='stg||one'").fetchone()[0]
+    # Simulate stale status outside _Προς_Έλεγχο (must NOT inflate needs_review!)
+    conn.execute(
+        """INSERT INTO tracks(norm_key, artist, title, language, crate_rel, dest_path, status, quality, created_at, updated_at)
+           VALUES ('rescued||stale', 'Rescued Art', 'Rescued Track', 'Ξένα', 'Ξένα/13_World - Balkan', '/tmp/r_stale.mp3', 'NEEDS_CRATE_REVIEW', 'MP3', ?, ?)""",
+        (ts, ts),
+    )
+    conn.commit()
+    conn.close()
+
+    ov = c.get("/api/overview").json()
+    assert ov["library"]["needs_review"] == 1
+
+    # Invalid crate rejected
+    assert c.post(f"/api/tracks/{tid_stg}/move", headers=h, json={"target_crate": "Ξένα/99_Fake"}).status_code == 400
+
+    # Valid move out of _Προς_Έλεγχο
+    target = "Ξένα/01_Classic, Psychedelic & Garage Rock"
+    rm = c.post(f"/api/tracks/{tid_stg}/move", headers=h, json={"target_crate": target})
+    assert rm.status_code == 200 and rm.json()["moved"] is True
+    assert rm.json()["to_crate"] == target
+    assert c.get("/api/overview").json()["library"]["needs_review"] == 0
+
+
+def test_17_downloads_bulk_remove_and_clean_ui_rendering(env_fixture):
+    c: TestClient = env_fixture["client"]
+    h = {"Origin": "https://crates.kampisellis.com"}
+    conn = sqlite3.connect(str(env_fixture["db_path"]))
+    ts = "2026-12-06T11:00:00"
+    conn.executemany(
+        """INSERT INTO download_queue(norm_key, artist, title, target_crate, batch_id, source, status, attempts, created_at, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        [
+            ("leg1||t1", "Legacy One", "Track 1", "Ξένα/04_Pop & 80s-90s Classics", "LEGACY_QUEUED", "legacy", "PENDING", 0, ts, ts),
+            ("leg2||t2", "Legacy Two", "Track 2", "Ξένα/04_Pop & 80s-90s Classics", "LEGACY_QUEUED", "legacy", "PENDING", 0, ts, ts),
+            ("leg3||t3", "Legacy Done", "Track Done", "Ξένα/04_Pop & 80s-90s Classics", "LEGACY_QUEUED", "legacy", "COMPLETED", 0, ts, ts),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    # Downloads page defaults to PENDING and removes dead Wishlist / IN_WISHLIST UI
+    dl_html = c.get("/downloads").text
+    assert "Wishlist (0)" not in dl_html
+    assert "IN_WISHLIST" not in dl_html
+    assert "Προσθήκη στην ουρά" in dl_html
+    assert "Legacy One" in dl_html
+    assert "Legacy Done" not in dl_html  # default PENDING hides COMPLETED
+
+    # Bulk-remove LEGACY_QUEUED deletes PENDING but keeps COMPLETED
+    r_bulk = c.post("/api/downloads/bulk-remove", headers=h, json={"batch": "LEGACY_QUEUED"})
+    assert r_bulk.status_code == 200 and r_bulk.json()["deleted"] == 2
+    st_after = c.get("/api/downloads/state", params={"batch": "LEGACY_QUEUED", "status": "ALL"}).json()
+    assert [b["status"] for b in st_after["backlog"]] == ["COMPLETED"]
+
+    # Crates page renders only Greek / Foreign / Staging groups without Electronic-Club
+    cr_html = c.get("/crates").text
+    assert "Electronic - Club" not in cr_html
+    assert "Ελληνικά" in cr_html and "Ξένα" in cr_html
+

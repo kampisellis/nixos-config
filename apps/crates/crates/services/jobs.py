@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -17,7 +18,7 @@ from typing import AsyncIterator
 
 from ..config import Settings, read_credential_key
 from .curation import suggest_next_batch_id, validate_batch_crates, validate_batch_id
-from .prune_proposals import generate_prune_proposals
+from .prune_proposals import PruneCancelledError, generate_prune_proposals
 from .system import get_sync_timer_status, get_zfs_status
 
 
@@ -71,6 +72,7 @@ class JobState:
     error: str = ""
     lines: deque[str] = field(default_factory=lambda: deque(maxlen=150))
     proc: subprocess.Popen | None = field(default=None, repr=False)
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def append_line(self, line: str) -> None:
         clean = (line or "").rstrip("\r\n")
@@ -265,6 +267,37 @@ class JobManager:
         proc.send_signal(signal.SIGTERM)
         return {"pausing": True, "job_id": job.job_id}
 
+    def cancel_pipeline_job(self) -> dict:
+        """Cancel active app-managed pipeline job (SIGTERM subprocess + cancel_event)."""
+        with self._mutex:
+            job = self._pipeline_job
+            if job is None or job.status != "running":
+                if probe_flock_busy(self.settings.pipeline_lock_path):
+                    raise JobConflictError("Υπάρχει εξωτερικό .pipeline.lock που δεν ελέγχεται από το UI.")
+                raise JobConflictError("Δεν υπάρχει ενεργό pipeline job για ακύρωση.")
+            job.cancel_event.set()
+            job.step = "Ακύρωση..."
+            proc = job.proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+        return {"cancelling": True, "job_id": job.job_id, "batch_id": job.batch_id}
+
+    def clear_history(self, job_id: str = "") -> dict:
+        """Clear all job history or remove a single finished entry by job_id."""
+        jid = (job_id or "").strip()
+        with self._mutex:
+            before = len(self._history)
+            if jid:
+                self._history = deque((h for h in self._history if h.get("job_id") != jid), maxlen=20)
+            else:
+                self._history.clear()
+            cleared = before - len(self._history)
+            remaining = len(self._history)
+        return {"cleared": cleared, "remaining": remaining}
+
     def start_create_batch(
         self,
         crates: list[str],
@@ -276,7 +309,7 @@ class JobManager:
         """Run export -> prune proposals -> discover (+ verify-add) in background under .pipeline.lock."""
         clean_crates = validate_batch_crates(self.settings, crates)
         bid = validate_batch_id(batch_id) if batch_id.strip() else suggest_next_batch_id(self.settings)
-        if (self.settings.curation_dir / bid).exists():
+        if (self.settings.curation_dir / bid).exists() or (self.settings.curation_dir / "_archived" / bid).exists():
             raise ValueError(f"Το batch '{bid}' υπάρχει ήδη.")
         top_n = max(10, min(250, int(top_n)))
 
@@ -291,36 +324,53 @@ class JobManager:
                 kind="create_batch",
                 batch_id=bid,
                 started_at=datetime.datetime.now().isoformat(timespec="seconds"),
-                step="Exporting crate inventory",
+                step="1/3 Εξαγωγή ευρετηρίου",
             )
             self._pipeline_job = job
 
+        def _cleanup_partial_draft() -> None:
+            bdir = self.settings.curation_dir / bid
+            undo_manifest = self.settings.trash_pruned_root / bid / "undo_manifest.json"
+            if bdir.is_dir() and not undo_manifest.exists():
+                try:
+                    shutil.rmtree(bdir)
+                except OSError:
+                    pass
+
         def _worker() -> None:
-            crates_csv = ",".join(clean_crates)
+            crates_arg = ";".join(clean_crates)
             try:
-                job.step = "1/3 Export inventory"
+                if job.cancel_event.is_set():
+                    raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
+
+                job.step = "1/3 Εξαγωγή ευρετηρίου"
                 rc = self._run_cli_streaming(
-                    [self.settings.dj_curate_bin, "export", "--batch", bid, "--crates", crates_csv],
+                    [self.settings.dj_curate_bin, "export", "--batch", bid, "--crates", crates_arg],
                     job,
                 )
+                if job.cancel_event.is_set():
+                    raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
                 if rc != 0:
                     raise RuntimeError(f"dj-curate export απέτυχε (exit {rc})")
 
-                job.step = "2/3 Generating prune proposals"
+                job.step = "2/3 Υπολογισμός προτάσεων αφαίρεσης"
                 generate_prune_proposals(
                     self.settings,
                     bid,
                     clean_crates,
                     offline=offline,
                     log_cb=job.append_line,
+                    cancel_event=job.cancel_event,
                 )
+                if job.cancel_event.is_set():
+                    raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
 
-                job.step = "3/3 Discovering & verifying tracks"
+                job.step = "3/3 Αναζήτηση & επαλήθευση κομματιών"
                 disc_cmd = [
                     self.settings.dj_curate_bin,
                     "discover",
                     "--batch", bid,
-                    "--crates", crates_csv,
+                    "--crates", crates_arg,
                     "--top", str(top_n),
                 ]
                 if offline:
@@ -328,11 +378,19 @@ class JobManager:
                 if include_lb:
                     disc_cmd.append("--include-lb")
                 rc2 = self._run_cli_streaming(disc_cmd, job)
+                if job.cancel_event.is_set():
+                    raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
                 if rc2 != 0:
                     raise RuntimeError(f"dj-curate discover απέτυχε (exit {rc2})")
 
                 job.status = "completed"
-                job.step = "Ready for review"
+                job.step = "Έτοιμο για έλεγχο"
+            except PruneCancelledError as exc:
+                job.status = "cancelled"
+                job.step = "Ακυρώθηκε"
+                job.error = ""
+                job.append_line(f"[cancel] {exc}")
+                _cleanup_partial_draft()
             except Exception as exc:
                 job.status = "failed"
                 job.error = str(exc)

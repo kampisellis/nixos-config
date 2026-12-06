@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -15,6 +16,14 @@ from .tsv_io import atomic_write_text, read_tsv, write_tsv
 from .wishlist import read_backlog
 
 BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$")
+
+
+class BatchReadOnlyError(RuntimeError):
+    """Raised when attempting to mutate an already Applied/Draining/Completed batch."""
+
+
+class BatchBusyError(RuntimeError):
+    """Raised when attempting to delete or archive a batch currently running in a job."""
 
 
 def load_pinned_map(settings: Settings) -> dict[str, dict]:
@@ -90,21 +99,22 @@ def toggle_pinned_track(
     }
     if now_pinned and batch_id.strip() and str(track_id).strip():
         bid = validate_batch_id(batch_id)
-        prune_path = settings.curation_dir / bid / f"{bid}_prune.tsv"
-        if prune_path.is_file():
-            rows = read_tsv(prune_path)
-            tid_s = str(track_id).strip()
-            changed = False
-            for r in rows:
-                if str(r.get("track_id", "")) == tid_s and (r.get("decision") or "").upper() == "PRUNE":
-                    r["decision"] = "KEEP"
-                    r["reason"] = "KEEP_PINNED"
-                    changed = True
-                    break
-            if changed:
-                write_tsv(prune_path, _preserve_fields(rows, PRUNE_TSV_FIELDS), rows)
-                res["flipped_to_keep"] = True
-            res["prune_marked"] = sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE")
+        if get_batch_status(settings, bid) == "Draft":
+            prune_path = settings.curation_dir / bid / f"{bid}_prune.tsv"
+            if prune_path.is_file():
+                rows = read_tsv(prune_path)
+                tid_s = str(track_id).strip()
+                changed = False
+                for r in rows:
+                    if str(r.get("track_id", "")) == tid_s and (r.get("decision") or "").upper() == "PRUNE":
+                        r["decision"] = "KEEP"
+                        r["reason"] = "KEEP_PINNED"
+                        changed = True
+                        break
+                if changed:
+                    write_tsv(prune_path, _preserve_fields(rows, PRUNE_TSV_FIELDS), rows)
+                    res["flipped_to_keep"] = True
+                res["prune_marked"] = sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE")
     return res
 
 
@@ -146,10 +156,32 @@ def suggest_next_batch_id(settings: Settings) -> str:
     existing = set()
     if settings.curation_dir.is_dir():
         existing = {p.name for p in settings.curation_dir.iterdir() if p.is_dir()}
+    arch_dir = settings.curation_dir / "_archived"
+    if arch_dir.is_dir():
+        existing |= {p.name.split("_", 1)[0] for p in arch_dir.iterdir() if p.is_dir()}
     n = 1
     while f"B{n}" in existing:
         n += 1
     return f"B{n}"
+
+
+def _derive_batch_status(bl_c: dict[str, int], undo_exists: bool) -> str:
+    pending_cnt = int(bl_c.get("PENDING", 0))
+    completed_cnt = int(bl_c.get("COMPLETED", 0))
+    stalled_cnt = int(bl_c.get("STALLED", 0))
+    if pending_cnt > 0:
+        return "Draining"
+    if (completed_cnt + stalled_cnt) > 0 or undo_exists:
+        return "Completed" if (completed_cnt + stalled_cnt) > 0 else "Applied"
+    return "Draft"
+
+
+def get_batch_status(settings: Settings, batch_id: str) -> str:
+    bid = validate_batch_id(batch_id)
+    backlog = [b for b in read_backlog(settings) if b.get("batch_id") == bid]
+    bl_c = dict(Counter(b.get("status", "") for b in backlog))
+    undo = _read_undo_info(settings, bid)
+    return _derive_batch_status(bl_c, bool(undo["exists"]))
 
 
 def _read_undo_info(settings: Settings, batch_id: str) -> dict:
@@ -228,15 +260,10 @@ def list_batches(settings: Settings) -> list[dict]:
         has_summary = (entry / f"{bid}_summary.md").is_file()
         crates = _infer_batch_crates(entry, bid, prune_rows, add_rows, meta)
 
-        pending_cnt = bl_c.get("PENDING", 0) + bl_c.get("IN_WISHLIST", 0)
+        pending_cnt = bl_c.get("PENDING", 0)
         completed_cnt = bl_c.get("COMPLETED", 0)
         stalled_cnt = bl_c.get("STALLED", 0)
-        if pending_cnt > 0:
-            status = "Draining"
-        elif (completed_cnt + stalled_cnt) > 0 or undo["exists"]:
-            status = "Completed" if pending_cnt == 0 and (completed_cnt + stalled_cnt) > 0 else "Applied"
-        else:
-            status = "Draft"
+        status = _derive_batch_status(bl_c, bool(undo["exists"]))
 
         batches.append({
             "batch_id": bid,
@@ -248,8 +275,7 @@ def list_batches(settings: Settings) -> list[dict]:
             "add_marked": add_marked,
             "rejected_total": len(rej_rows),
             "backlog_counts": {
-                "PENDING": bl_c.get("PENDING", 0),
-                "IN_WISHLIST": bl_c.get("IN_WISHLIST", 0),
+                "PENDING": pending_cnt,
                 "COMPLETED": completed_cnt,
                 "STALLED": stalled_cnt,
             },
@@ -331,15 +357,16 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
             opts.insert(0, tc)
         r["crate_options"] = opts
 
+    status = _derive_batch_status(bl_counts, bool(undo["exists"]))
     return {
         "batch_id": bid,
+        "status": status,
         "origin": "Auto-Rules" if meta.get("origin") == "ui_auto" else "Agent-curated",
         "crates": crates,
         "summary_md": summary_md,
         "prune_rows": prune_rows,
         "prune_total": len(prune_rows),
         "prune_marked": sum(1 for r in prune_rows if (r.get("decision") or "").upper() == "PRUNE"),
-        "coredj_count": sum(1 for r in prune_rows if (r.get("tier") or "") == "CoreDJ"),
         "pinned_count": len(pinned_keys),
         "artist_groups": artist_groups,
         "add_rows": add_rows,
@@ -358,6 +385,11 @@ def _preserve_fields(rows: list[dict], default_fields: list[str]) -> list[str]:
     return keys if keys else default_fields
 
 
+def _require_draft(settings: Settings, batch_id: str) -> None:
+    if get_batch_status(settings, batch_id) != "Draft":
+        raise BatchReadOnlyError("Το batch έχει ήδη εφαρμοστεί (προβολή μόνο για ανάγνωση).")
+
+
 def update_prune_decisions(
     settings: Settings,
     batch_id: str,
@@ -365,6 +397,7 @@ def update_prune_decisions(
 ) -> dict:
     """Atomically toggle KEEP / PRUNE decisions in <batch>_prune.tsv."""
     bid = validate_batch_id(batch_id)
+    _require_draft(settings, bid)
     prune_path = settings.curation_dir / bid / f"{bid}_prune.tsv"
     if not prune_path.is_file():
         raise FileNotFoundError(f"Δεν βρέθηκε {prune_path.name}")
@@ -406,6 +439,7 @@ def update_prune_by_artist(
 ) -> dict:
     """Bulk-toggle KEEP / PRUNE for all tracks of an artist in a crate."""
     bid = validate_batch_id(batch_id)
+    _require_draft(settings, bid)
     dec = (decision or "").strip().upper()
     if dec not in {"KEEP", "PRUNE"}:
         raise ValueError("Μη έγκυρη απόφαση (KEEP/PRUNE).")
@@ -446,6 +480,7 @@ def update_add_decisions(
 ) -> dict:
     """Atomically update ADD/SKIP decisions and/or target_crate (rebuilding wishlist_line) in <batch>_add.tsv."""
     bid = validate_batch_id(batch_id)
+    _require_draft(settings, bid)
     add_path = settings.curation_dir / bid / f"{bid}_add.tsv"
     if not add_path.is_file():
         raise FileNotFoundError(f"Δεν βρέθηκε {add_path.name}")
@@ -507,3 +542,115 @@ def update_add_decisions(
         "add_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "ADD"),
         "total": len(rows),
     }
+
+
+def bulk_update_curation_decisions(
+    settings: Settings,
+    batch_id: str,
+    kind: str,
+    decision: str,
+    track_ids: list[str] | None = None,
+    indices: list[int] | None = None,
+) -> dict:
+    """Atomically apply a bulk KEEP/PRUNE or ADD/SKIP decision on visible/filtered rows."""
+    bid = validate_batch_id(batch_id)
+    _require_draft(settings, bid)
+    kind_c = (kind or "").strip().lower()
+    dec = (decision or "").strip().upper()
+
+    if kind_c == "prune":
+        if dec not in {"KEEP", "PRUNE"}:
+            raise ValueError("Μη έγκυρη απόφαση (KEEP/PRUNE).")
+        prune_path = settings.curation_dir / bid / f"{bid}_prune.tsv"
+        if not prune_path.is_file():
+            raise FileNotFoundError(f"Δεν βρέθηκε {prune_path.name}")
+        rows = read_tsv(prune_path)
+        wanted = {str(t).strip() for t in (track_ids or []) if str(t).strip()}
+        if not wanted:
+            return {
+                "changed": 0,
+                "protected_pinned": 0,
+                "prune_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE"),
+                "total": len(rows),
+            }
+        pinned_keys = load_pinned_keys(settings) if dec == "PRUNE" else set()
+        changed = 0
+        protected_pinned = 0
+        for r in rows:
+            tid = str(r.get("track_id") or "").strip()
+            if tid not in wanted:
+                continue
+            if dec == "PRUNE" and track_norm_key(r.get("artist", ""), r.get("title", "")) in pinned_keys:
+                protected_pinned += 1
+                continue
+            if (r.get("decision") or "").upper() != dec:
+                r["decision"] = dec
+                changed += 1
+        if changed > 0:
+            write_tsv(prune_path, _preserve_fields(rows, PRUNE_TSV_FIELDS), rows)
+        return {
+            "changed": changed,
+            "protected_pinned": protected_pinned,
+            "prune_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "PRUNE"),
+            "total": len(rows),
+        }
+
+    if kind_c == "add":
+        if dec not in {"ADD", "SKIP"}:
+            raise ValueError("Μη έγκυρη απόφαση (ADD/SKIP).")
+        add_path = settings.curation_dir / bid / f"{bid}_add.tsv"
+        if not add_path.is_file():
+            raise FileNotFoundError(f"Δεν βρέθηκε {add_path.name}")
+        rows = read_tsv(add_path)
+        wanted_idx = {int(i) for i in (indices or []) if isinstance(i, int) and 0 <= i < len(rows)}
+        if not wanted_idx:
+            return {
+                "changed": 0,
+                "add_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "ADD"),
+                "total": len(rows),
+            }
+        changed = 0
+        for idx in wanted_idx:
+            if (rows[idx].get("decision") or "").upper() != dec:
+                rows[idx]["decision"] = dec
+                changed += 1
+        if changed > 0:
+            write_tsv(add_path, _preserve_fields(rows, ADD_TSV_FIELDS), rows)
+        return {
+            "changed": changed,
+            "add_marked": sum(1 for r in rows if (r.get("decision") or "").upper() == "ADD"),
+            "total": len(rows),
+        }
+
+    raise ValueError(f"Άγνωστος τύπος bulk απόφασης: {kind}")
+
+
+def delete_or_archive_batch(
+    settings: Settings,
+    batch_id: str,
+    active_batch_ids: set[str] | None = None,
+) -> dict:
+    """
+    Delete a Draft batch completely, or safely archive an Applied/Draining/Completed batch
+    into _tools/curation/_archived/<bid> WITHOUT touching _Trash_Review/curation_pruned/<bid>.
+    """
+    bid = validate_batch_id(batch_id)
+    if active_batch_ids and bid in active_batch_ids:
+        raise BatchBusyError(f"Το batch '{bid}' εκτελείται αυτή τη στιγμή.")
+    bdir = settings.curation_dir / bid
+    if not bdir.is_dir():
+        raise FileNotFoundError(f"Το batch '{bid}' δεν βρέθηκε.")
+
+    status = get_batch_status(settings, bid)
+    if status == "Draft":
+        shutil.rmtree(bdir)
+        return {"action": "deleted", "batch_id": bid, "status": status}
+
+    arch_root = settings.curation_dir / "_archived"
+    arch_root.mkdir(parents=True, exist_ok=True)
+    dest = arch_root / bid
+    if dest.exists():
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        dest = arch_root / f"{bid}_{stamp}"
+    shutil.move(str(bdir), str(dest))
+    return {"action": "archived", "batch_id": bid, "status": status, "archived_path": str(dest)}

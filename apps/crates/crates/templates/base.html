@@ -18,7 +18,7 @@
         <a class="nav-tab {% if active_tab == 'overview' %}active{% endif %}" href="/overview">Επισκόπηση</a>
         <a class="nav-tab {% if active_tab == 'crates' %}active{% endif %}" href="/crates">Κατάλογοι</a>
         <a class="nav-tab {% if active_tab == 'curation' %}active{% endif %}" href="/curation">Curation</a>
-        <a class="nav-tab {% if active_tab == 'downloads' %}active{% endif %}" href="/downloads">Downloads &amp; Wishlist</a>
+        <a class="nav-tab {% if active_tab == 'downloads' %}active{% endif %}" href="/downloads">Λήψεις &amp; Ουρά</a>
       </nav>
 
       <div class="status-pills">
@@ -47,11 +47,33 @@
             <span>{{ jobs.pipeline_job.step }}</span>
           </span>
         {% endif %}
+
+        {% set has_failed_job = (jobs.history and jobs.history[0].status == 'failed') %}
+        <button id="jobs-toggle-btn" type="button" class="btn btn-sm btn-ghost tabular" title="Πρόσφατες εργασίες &amp; ακύρωση">
+          {% if jobs.pipeline_running or jobs.drain_running %}
+            <span class="dot dot-live"></span>
+          {% elif has_failed_job %}
+            <span class="dot dot-bad"></span>
+          {% endif %}
+          <span>Εργασίες</span>
+          <span id="jobs-drawer-count" class="muted">({{ jobs.history|length }})</span>
+        </button>
       </div>
     </div>
   </header>
 
   <main class="container">
+    <div id="jobs-drawer" class="jobs-drawer hidden" aria-label="Πρόσφατες Εργασίες">
+      <div class="row-flex" style="justify-content:space-between;margin-bottom:10px">
+        <strong style="font-size:13.5px">Πρόσφατες Εργασίες</strong>
+        <div class="row-flex">
+          <button id="jobs-clear-btn" type="button" class="btn btn-sm btn-ghost" {% if not jobs.history %}disabled{% endif %}>Εκκαθάριση ιστορικού</button>
+          <button id="jobs-close-btn" type="button" class="btn btn-sm btn-ghost">Κλείσιμο</button>
+        </div>
+      </div>
+      <div id="jobs-active-wrap" style="margin-bottom:10px"></div>
+      <div id="jobs-history-wrap"></div>
+    </div>
     {% block content %}{% endblock %}
   </main>
 

@@ -39,6 +39,7 @@
               <th>Ποιότητα</th>
               <th class="num">Διάρκεια</th>
               <th>Άλμπουμ</th>
+              <th>Μετακίνηση</th>
             </tr>
           </thead>
           <tbody id="track-results-body"></tbody>
@@ -76,7 +77,7 @@
             <td colspan="5">
               <div class="crate-group-inner">
                 <label for="grp-chk-{{ g_idx }}" style="cursor:pointer">{{ grp.title }}</label>
-                <span class="muted" style="font-weight:400">{{ grp.crates|length }} φάκελοι · {{ v.format_number(grp.total_tracks) }} κομμάτια</span>
+                <span class="muted tabular" style="font-weight:400">{{ grp.crates|length }} {% if grp.crates|length == 1 %}φάκελος{% else %}φάκελοι{% endif %} · {{ v.format_number(grp.total_tracks) }} κομμάτια</span>
               </div>
             </td>
           </tr>
@@ -101,10 +102,10 @@
               </td>
               <td>
                 {% if c.bloat_artists > 0 %}
-                  <span class="flag-warn" title="{{ c.bloat_artists }} καλλιτέχνες με bloat ({{ c.bloat_tracks }} κομμάτια)">{{ c.bloat_artists }} bloat</span>
+                  <span class="flag-warn" title="{{ c.bloat_artists }} καλλιτέχνες με πολλούς τίτλους ({{ c.bloat_tracks }} κομμάτια)">{{ c.bloat_artists }} πολλοί τίτλοι</span>
                 {% endif %}
                 {% if c.noise_or_short > 0 %}
-                  <span class="flag-bad" title="{{ c.noise_or_short }} μικρά ή noise κομμάτια">{{ c.noise_or_short }} noise</span>
+                  <span class="flag-bad" title="{{ c.noise_or_short }} μικρά ή noise κομμάτια">{{ c.noise_or_short }} θόρυβος</span>
                 {% endif %}
               </td>
               <td class="col-chevron">&rsaquo;</td>
@@ -137,12 +138,43 @@
 <script>
 (() => {
   const { escapeHtml, formatDuration, shortCrateName, api, toast, openConfirm, pollJobsUntilIdle } = window.CratesUI;
+  const crateGroups = {{ crate_groups|tojson }};
   const qEl = document.getElementById("track-search-q");
   const cEl = document.getElementById("track-search-crate");
   const qualEl = document.getElementById("track-search-quality");
   const wrap = document.getElementById("track-results-wrap");
   const body = document.getElementById("track-results-body");
   const meta = document.getElementById("track-results-meta");
+
+  function buildCrateSelectOptions(currentCrate) {
+    return crateGroups.map((g) => {
+      const opts = g.crates.map((c) => {
+        const sel = c.crate_rel === currentCrate ? " selected" : "";
+        return `<option value="${escapeHtml(c.crate_rel)}"${sel}>${escapeHtml(c.short_name)}</option>`;
+      }).join("");
+      return `<optgroup label="${escapeHtml(g.title)}">${opts}</optgroup>`;
+    }).join("");
+  }
+
+  function adjustCrateTableCount(crateRel, delta) {
+    const row = Array.from(document.querySelectorAll(".crate-row")).find((r) => r.dataset.crate === crateRel);
+    if (!row) return;
+    const numCell = row.querySelectorAll("td")[2];
+    if (!numCell) return;
+    const raw = parseInt(numCell.textContent.replace(/\./g, "").trim(), 10);
+    if (Number.isFinite(raw)) {
+      const next = Math.max(0, raw + delta);
+      numCell.textContent = next.toLocaleString("de-DE");
+    }
+  }
+
+  let currentTotal = 0;
+  let currentShown = 0;
+
+  function updateResultsMeta() {
+    const crateLabel = cEl.value ? ` · ${shortCrateName(cEl.value)}` : "";
+    meta.textContent = `${currentShown} από ${currentTotal} κομμάτια${crateLabel}`;
+  }
 
   async function runSearch() {
     const params = new URLSearchParams({
@@ -153,19 +185,64 @@
     });
     const data = await api(`/api/tracks?${params.toString()}`);
     wrap.classList.remove("hidden");
-    const crateLabel = cEl.value ? ` · ${shortCrateName(cEl.value)}` : "";
-    meta.textContent = `${data.items.length} από ${data.total} κομμάτια${crateLabel}`;
+    currentShown = data.items.length;
+    currentTotal = data.total;
+    updateResultsMeta();
     body.innerHTML = "";
     for (const tr of data.items) {
       const row = document.createElement("tr");
+      row.dataset.trackId = tr.id;
+      row.dataset.crate = tr.crate_rel;
       row.innerHTML = `
         <td><strong>${escapeHtml(tr.artist)}</strong></td>
         <td>${escapeHtml(tr.title)}</td>
-        <td class="text-2" title="${escapeHtml(tr.crate_rel)}">${escapeHtml(shortCrateName(tr.crate_rel))}</td>
+        <td class="text-2 track-crate-cell" title="${escapeHtml(tr.crate_rel)}">${escapeHtml(shortCrateName(tr.crate_rel))}</td>
         <td class="${tr.quality === 'FLAC' ? '' : 'muted'}">${escapeHtml(tr.quality || '—')}</td>
         <td class="num text-2">${escapeHtml(formatDuration(tr.duration_sec))}</td>
         <td class="muted">${escapeHtml(tr.mb_album || '')}</td>
+        <td>
+          <div class="crate-move-inline">
+            <select class="select move-target-sel" aria-label="Νέος φάκελος">${buildCrateSelectOptions(tr.crate_rel)}</select>
+            <button type="button" class="btn btn-sm move-track-btn" disabled>Μετακίνηση</button>
+          </div>
+        </td>
       `;
+      const sel = row.querySelector(".move-target-sel");
+      const mvBtn = row.querySelector(".move-track-btn");
+      sel.onchange = () => {
+        mvBtn.disabled = !sel.value || sel.value === row.dataset.crate;
+      };
+      mvBtn.onclick = async () => {
+        const target = sel.value;
+        const oldCrate = row.dataset.crate;
+        if (!target || target === oldCrate) return;
+        mvBtn.disabled = true;
+        try {
+          await api(`/api/tracks/${encodeURIComponent(tr.id)}/move`, {
+            method: "POST",
+            body: JSON.stringify({ target_crate: target }),
+          });
+          adjustCrateTableCount(oldCrate, -1);
+          adjustCrateTableCount(target, +1);
+          toast(`Μετακινήθηκε στο ${shortCrateName(target)}.`);
+          if (cEl.value && cEl.value !== target) {
+            row.remove();
+            currentShown = Math.max(0, currentShown - 1);
+            currentTotal = Math.max(0, currentTotal - 1);
+            updateResultsMeta();
+          } else {
+            row.dataset.crate = target;
+            const cCell = row.querySelector(".track-crate-cell");
+            if (cCell) {
+              cCell.textContent = shortCrateName(target);
+              cCell.title = target;
+            }
+          }
+        } catch (err) {
+          toast(err.message, true);
+          mvBtn.disabled = false;
+        }
+      };
       body.appendChild(row);
     }
     wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });

@@ -251,3 +251,32 @@ def requeue_stalled(
         "requeued": int(data.get("requeued") or 0),
         "remaining_stalled": int(data.get("remaining_stalled") or 0),
     }
+
+
+def bulk_remove_queue_items(
+    settings: Settings,
+    ids: list[int] | None = None,
+    batch: str = "",
+    status: str = "",
+) -> dict:
+    """Bulk-remove PENDING/STALLED rows from download_queue via dj-curate queue-remove."""
+    clean_ids = [int(x) for x in (ids or []) if int(x) > 0]
+    batch_c = (batch or "").strip()
+    status_c = (status or "").strip().upper()
+    if status_c and status_c not in {"PENDING", "STALLED"}:
+        raise ValueError("Μπορούν να αφαιρεθούν μόνο εκκρεμή (PENDING) ή stalled (STALLED) κομμάτια.")
+    if not clean_ids and not batch_c:
+        raise ValueError("Επίλεξε τουλάχιστον ένα κομμάτι ή ένα batch για αφαίρεση.")
+
+    args = ["queue-remove"]
+    if clean_ids:
+        args.extend(["--ids", ",".join(str(x) for x in clean_ids)])
+    if batch_c:
+        args.extend(["--batch", batch_c])
+    if status_c:
+        args.extend(["--status", status_c])
+    data = _run_queue_cli(settings, args)
+    return {
+        "removed": bool(data.get("removed")),
+        "deleted": int(data.get("deleted") or 0),
+    }

@@ -14,6 +14,7 @@ from ..services.jobs import JobConflictError, stream_drain_log
 from ..services.system import get_slskd_status, get_zfs_status
 from ..services.wishlist import (
     add_to_wishlist,
+    bulk_remove_queue_items,
     parse_wishlist_items,
     read_backlog,
     read_stalled,
@@ -48,16 +49,27 @@ class RequeueStalledBody(BaseModel):
     norm_keys: list[str] | None = None
 
 
-def _build_downloads_payload(request: Request, batch: str = "", status: str = "") -> dict:
+class BulkRemoveBody(BaseModel):
+    ids: list[int] = []
+    batch: str = ""
+    status: str = ""
+
+
+def _build_downloads_payload(request: Request, batch: str = "", status: str = "", q: str = "") -> dict:
     settings = request.app.state.settings
     backlog_all = read_backlog(settings)
+    q_low = (q or "").strip().casefold()
     backlog_filtered = [
         b for b in backlog_all
         if (not batch or b.get("batch_id", "") == batch)
         and (not status or b.get("status", "") == status)
+        and (
+            not q_low
+            or q_low in (b.get("artist") or "").casefold()
+            or q_low in (b.get("title") or "").casefold()
+        )
     ]
     stalled = read_stalled(settings, batch=batch)
-    wl_items = parse_wishlist_items(settings)
     bl_counts = dict(Counter(b.get("status", "") for b in backlog_all))
     batch_ids = sorted({b.get("batch_id", "") for b in backlog_all if b.get("batch_id")})
     slskd = get_slskd_status(settings, include_transfers=True)
@@ -78,15 +90,15 @@ def _build_downloads_payload(request: Request, batch: str = "", status: str = ""
         "backlog_counts": bl_counts,
         "batch_ids": batch_ids,
         "stalled": stalled,
-        "wishlist": wl_items,
         "log_tail": log_tail,
     }
 
 
 @router.get("/downloads", response_class=HTMLResponse)
-def downloads_page(request: Request, batch: str = "", status: str = ""):
+def downloads_page(request: Request, batch: str = "", status: str | None = None, q: str = ""):
     settings = request.app.state.settings
-    data = _build_downloads_payload(request, batch=batch, status=status)
+    eff_status = "PENDING" if status is None else ("" if status.strip().upper() == "ALL" else status.strip().upper())
+    data = _build_downloads_payload(request, batch=batch, status=eff_status, q=q)
     crates = load_crates_schema(settings)
     crate_groups = group_crates(crates)
     drain_active = bool(data["jobs"].get("drain_running") or data["jobs"].get("external_drain_active"))
@@ -95,13 +107,14 @@ def downloads_page(request: Request, batch: str = "", status: str = ""):
         "downloads.html",
         {
             "active_tab": "downloads",
-            "page_title": "Downloads & Wishlist",
+            "page_title": "Λήψεις & Ουρά",
             "data": data,
             "crates": crates,
             "crate_groups": crate_groups,
             "drain_active": drain_active,
             "filter_batch": batch,
-            "filter_status": status,
+            "filter_status": eff_status,
+            "filter_q": q,
             "jobs": data["jobs"],
             "zfs": get_zfs_status(),
             "v": VIEW_HELPERS,
@@ -110,8 +123,9 @@ def downloads_page(request: Request, batch: str = "", status: str = ""):
 
 
 @router.get("/api/downloads/state")
-def downloads_state_api(request: Request, batch: str = "", status: str = ""):
-    return _build_downloads_payload(request, batch=batch, status=status)
+def downloads_state_api(request: Request, batch: str = "", status: str = "", q: str = ""):
+    eff_status = "" if status.strip().upper() == "ALL" else status.strip().upper()
+    return _build_downloads_payload(request, batch=batch, status=eff_status, q=q)
 
 
 @router.get("/api/downloads/log-stream")
@@ -195,6 +209,20 @@ def stalled_requeue_api(request: Request, body: RequeueStalledBody):
         return {"ok": True, **res}
     except RuntimeError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
+
+@router.post("/api/downloads/bulk-remove")
+def downloads_bulk_remove_api(request: Request, body: BulkRemoveBody):
+    try:
+        res = bulk_remove_queue_items(
+            request.app.state.settings,
+            ids=body.ids,
+            batch=body.batch,
+            status=body.status,
+        )
+        return {"ok": True, **res}
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
 @router.get("/api/jobs")

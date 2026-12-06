@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import datetime
 import json
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Callable
+
+
+class PruneCancelledError(RuntimeError):
+    """Raised when batch creation / prune proposal generation is cancelled cleanly."""
 
 import requests
 
@@ -453,11 +458,14 @@ def generate_prune_proposals(
     crates: list[str],
     offline: bool = False,
     log_cb: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """
     Generate <batch>_prune.tsv from <batch>_inventory.tsv using deterministic DJ hygiene
-    rules + ListenBrainz/Last.fm popularity for bloat artists (with safe Greek fallback).
+    rules + ListenBrainz/Deezer popularity for bloat artists (with safe Greek fallback).
     """
+    if cancel_event is not None and cancel_event.is_set():
+        raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
     bdir = settings.curation_dir / batch_id
     inv_path = bdir / f"{batch_id}_inventory.tsv"
     inv_rows = read_tsv(inv_path)
@@ -521,10 +529,14 @@ def generate_prune_proposals(
     bloat_keep_reason: dict[str, str] = {}
     try:
         for (cr, artist), rows in catalog_by_crate_artist.items():
+            if cancel_event is not None and cancel_event.is_set():
+                raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
             thresh = 15 if cr in MEGA_ROCK_CRATES else 10
             if len(rows) < thresh:
                 continue
             pop = _fetch_artist_popularity(artist, sess, cache) if sess else _empty_popularity()
+            if cancel_event is not None and cancel_event.is_set():
+                raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
 
             lb_tracks = pop.get("lb_tracks") or {}
             dz_tracks = pop.get("dz_tracks") or {}
@@ -675,6 +687,8 @@ def generate_prune_proposals(
             x["title"].casefold(),
         )
     )
+    if cancel_event is not None and cancel_event.is_set():
+        raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
     prune_path = bdir / f"{batch_id}_prune.tsv"
     write_tsv(prune_path, PRUNE_TSV_FIELDS, out_rows)
 

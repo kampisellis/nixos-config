@@ -21,10 +21,11 @@ _WEEKDAYS_EL = {
 
 _PRUNE_REASON_MAP = {
     "WRONG_GENRE_VA": "Λάθος είδος",
+    "LB_TAGS_NOISE": "Εκτός είδους",
     "DISCOG_FILLER": "Filler δισκογραφίας",
     "SKIT_INTERLUDE": "Skit / Μικρό",
-    "TITLE_NOISE": "Noise / Demo",
-    "ANOMALY:TITLE_NOISE": "Noise / Demo",
+    "TITLE_NOISE": "Θόρυβος / Demo",
+    "ANOMALY:TITLE_NOISE": "Θόρυβος / Demo",
     "SHORT<90s": "Μικρό (<1:30)",
     "CROSS_CRATE_DUP": "Διπλότυπο",
     "SAME_CRATE_DUP": "Διπλότυπο",
@@ -32,7 +33,7 @@ _PRUNE_REASON_MAP = {
     "REVIEW_BLOAT": "Προς έλεγχο",
     "VA_OR_LOW_VALUE": "Συλλογή / Χαμηλή αξία",
     "VA_SINGLE": "Μεμονωμένο VA",
-    "CORE_DJ": "Διατήρηση (legacy)",
+    "CORE_DJ": "Διατήρηση",
     "KEEP": "Διατήρηση",
     "KEEP_TOP": "Δημοφιλές",
     "KEEP_POPULAR": "Δημοφιλές",
@@ -47,14 +48,25 @@ _REJECTED_REASON_MAP = {
     "DUP_IN_DB": "Ήδη στη βιβλιοθήκη",
     "MB_MISS_AUTO_REJECT": "Δεν βρέθηκε στο MusicBrainz",
     "DJ_FILTER_REJECTED": "Απορρίφθηκε (DJ φίλτρο)",
-    "DUP_IN_WISHLIST": "Ήδη στο wishlist",
+    "DUP_IN_WISHLIST": "Ήδη στην ουρά",
     "DUP_IN_BACKLOG": "Ήδη στην ουρά",
 }
+
+_VERIFY_STATUS_MAP = {
+    "AUTHORITY_VERIFIED": ("Επιβεβαιωμένο", "ok"),
+    "MB_OK": ("Επιβεβαιωμένο", "ok"),
+    "OK": ("Επιβεβαιωμένο", "ok"),
+    "MB_MISS": ("Χωρίς αντιστοίχιση MB", "warn"),
+    "MB_UNAVAILABLE": ("MB μη διαθέσιμο", "warn"),
+    "SEED_ONLY": ("Από authority seeds", "neutral"),
+}
+
+_SLUG_ERR_RE = re.compile(r"^[a-z][a-z0-9_]+$")
+_SCORE_TOKEN_RE = re.compile(r"\bscore\s*=\s*\d+(?:\.\d+)?\b", re.IGNORECASE)
 
 _GROUP_ORDER = [
     "Ελληνικά",
     "Ξένα",
-    "Ξένα · Electronic - Club",
     "Staging",
     "Λοιπά",
 ]
@@ -100,13 +112,6 @@ def short_crate_name(crate_rel: str) -> str:
 def _crate_parent_group(crate_rel: str) -> str:
     if crate_rel.startswith("Ελληνικά/"):
         return "Ελληνικά"
-    if crate_rel in {
-        "Ξένα/09_House & Dance-Eurodance",
-        "Ξένα/10_Techno",
-        "Ξένα/11_Downtempo, Trip-Hop & Breakbeat",
-        "Ξένα/12_Psytrance & Trance",
-    }:
-        return "Ξένα · Electronic - Club"
     if crate_rel.startswith("Ξένα/"):
         return "Ξένα"
     if crate_rel == "_Προς_Έλεγχο":
@@ -209,8 +214,6 @@ def format_backlog_parts(counts: dict | None) -> list[dict[str, str]]:
 
     if pending > 0:
         parts.append({"text": f"{pending} σε αναμονή", "tone": "neutral"})
-    if in_wl > 0:
-        parts.append({"text": f"{in_wl} σε λήψη", "tone": "live"})
     if completed > 0:
         word = "ολοκληρώθηκε" if completed == 1 else "ολοκληρώθηκαν"
         parts.append({"text": f"{completed} {word}", "tone": "neutral"})
@@ -277,6 +280,65 @@ def format_short_datetime(iso_str: str, date_only: bool = False) -> str:
     return f"{dd}/{mm} {hhmm}"
 
 
+def format_verify_status(val: str) -> dict[str, str]:
+    """Map raw verify status codes into clean Greek labels with tooltip raw code."""
+    raw = (val or "").strip()
+    if not raw:
+        return {"label": "—", "tone": "neutral", "raw": ""}
+    if raw in _VERIFY_STATUS_MAP:
+        label, tone = _VERIFY_STATUS_MAP[raw]
+        return {"label": label, "tone": tone, "raw": raw}
+    return {"label": raw, "tone": "neutral", "raw": raw}
+
+
+def format_route_check(val: str) -> dict[str, str]:
+    """Map route_check values (e.g. OK, DRIFT→...) into clean Greek labels."""
+    raw = (val or "").strip()
+    if not raw or raw == "OK":
+        return {"label": "Σωστός φάκελος", "tone": "ok", "raw": raw or "OK"}
+    if raw.startswith("DRIFT→") or raw.startswith("DRIFT->"):
+        sep = "→" if "→" in raw else "->"
+        dest = raw.split(sep, 1)[1].strip()
+        return {"label": f"Αλλαγή φακέλου ({short_crate_name(dest)})", "tone": "warn", "raw": raw}
+    return {"label": raw, "tone": "warn", "raw": raw}
+
+
+def format_album_year(val: str) -> str:
+    """Return album/year string when valid; hide raw MusicBrainz error slugs."""
+    raw = (val or "").strip()
+    if not raw or raw.startswith("mb_") or _SLUG_ERR_RE.match(raw):
+        return "—"
+    return raw
+
+
+def clean_add_why(why: str) -> str:
+    """Strip redundant score=<n> from why notes and humanize known raw tokens."""
+    raw = (why or "").strip()
+    if not raw:
+        return "—"
+    cleaned = _SCORE_TOKEN_RE.sub("", raw)
+    parts: list[str] = []
+    for chunk in re.split(r"[;|]+", cleaned):
+        item = chunk.strip(" ,·\t")
+        if not item:
+            continue
+        item = _PRUNE_REASON_MAP.get(item, item)
+        if item not in parts:
+            parts.append(item)
+    return " · ".join(parts) if parts else "—"
+
+
+def format_short_crates(crates: list[str] | None, max_items: int = 3) -> str:
+    """Format short crate names subtitle for Overview batch table."""
+    items = [short_crate_name(c) for c in (crates or []) if c and c.strip()]
+    if not items:
+        return "—"
+    head = items[:max_items]
+    extra = len(items) - len(head)
+    text = " · ".join(head)
+    return f"{text} +{extra}" if extra > 0 else text
+
+
 def sort_zfs_pools(pools: list[dict]) -> list[dict]:
     """Order ZFS pools with 'tank' first, 'backup' second, then alphabetically."""
     priority = {"tank": 0, "backup": 1}
@@ -287,8 +349,13 @@ VIEW_HELPERS = {
     "format_duration": format_duration,
     "format_number": format_number,
     "short_crate_name": short_crate_name,
+    "format_short_crates": format_short_crates,
     "format_prune_reason": format_prune_reason,
     "format_rejected_reason": format_rejected_reason,
+    "format_verify_status": format_verify_status,
+    "format_route_check": format_route_check,
+    "format_album_year": format_album_year,
+    "clean_add_why": clean_add_why,
     "format_batch_status": format_batch_status,
     "format_batch_origin": format_batch_origin,
     "format_backlog_parts": format_backlog_parts,
