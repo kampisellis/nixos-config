@@ -32,18 +32,20 @@ _V2_CRATES = [
     "Ελληνικά/05_Παραδοσιακό & Νησιώτικα",
     "Ελληνικά/06_Ποπ & Ελαφρολαϊκό",
     "Ελληνικά/07_Ελληνικό Hip-Hop & Rap",
-    "Ξένα/01_Rock & Classic Rock",
-    "Ξένα/02_Pop & 80s-90s Classics",
-    "Ξένα/03_Funk - Disco - Soul",
-    "Ξένα/04_Jazz - Blues - Lounge",
-    "Ξένα/05_Hip-Hop & R&B",
-    "Ξένα/06_Reggae - Dub - Ska",
-    "Ξένα/07_Electronic - Club/01_House & Dance-Eurodance",
-    "Ξένα/07_Electronic - Club/02_Techno",
-    "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop",
-    "Ξένα/07_Electronic - Club/04_Psytrance & Trance",
-    "Ξένα/08_World - Balkan",
-    "Ξένα/09_Soundtracks & Ambient",
+    "Ξένα/01_Classic, Psychedelic & Garage Rock",
+    "Ξένα/02_Alternative, Indie & New Wave",
+    "Ξένα/03_Hard Rock, Punk & Metal",
+    "Ξένα/04_Pop & 80s-90s Classics",
+    "Ξένα/05_Funk - Disco - Soul",
+    "Ξένα/06_Jazz - Blues - Lounge",
+    "Ξένα/07_Hip-Hop & R&B",
+    "Ξένα/08_Reggae - Dub - Ska",
+    "Ξένα/09_House & Dance-Eurodance",
+    "Ξένα/10_Techno",
+    "Ξένα/11_Downtempo, Trip-Hop & Breakbeat",
+    "Ξένα/12_Psytrance & Trance",
+    "Ξένα/13_World - Balkan",
+    "Ξένα/14_Soundtracks & Ambient",
     "_Προς_Έλεγχο",
 ]
 
@@ -130,7 +132,7 @@ def env_fixture(tmp_path: Path, monkeypatch):
     _seed_crates_schema(tools_dir / "crates_schema.json")
     (curation_dir / "authority_seeds.json").write_text(
         json.dumps({
-            "Ξένα/08_World - Balkan": [
+            "Ξένα/13_World - Balkan": [
                 {"artist": "Goran Bregović", "title": "Ederlezi", "year": 1988, "source": "authority"}
             ]
         }, ensure_ascii=False),
@@ -142,10 +144,10 @@ def env_fixture(tmp_path: Path, monkeypatch):
     conn.executescript(SCHEMA_SQL)
     ts = "2026-12-01T10:00:00"
     rows = [
-        ("masive atack||teardrop", "Massive Attack", "Teardrop", "Ξένα", "Downtempo", "Downtempo", "CoreDJ", "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "/tmp/t1.flac", "HAVE_LOSSLESS", "FLAC", 329.0, "Dummy", ts, ts),
-        ("portishead||glori box", "Portishead", "Glory Box", "Ξένα", "Downtempo", "Downtempo", "Catalog", "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "/tmp/t2.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 306.0, "Dummy", ts, ts),
+        ("masive atack||teardrop", "Massive Attack", "Teardrop", "Ξένα", "Downtempo", "Downtempo", "CoreDJ", "Ξένα/11_Downtempo, Trip-Hop & Breakbeat", "/tmp/t1.flac", "HAVE_LOSSLESS", "FLAC", 329.0, "Dummy", ts, ts),
+        ("portishead||glori box", "Portishead", "Glory Box", "Ξένα", "Downtempo", "Downtempo", "Catalog", "Ξένα/11_Downtempo, Trip-Hop & Breakbeat", "/tmp/t2.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 306.0, "Dummy", ts, ts),
         ("sokratis malamas||prigkipesa", "Σωκράτης Μάλαμας", "Πριγκιπέσα", "Ελληνικά", "Έντεχνο", "Ζεϊμπέκικο", "CoreDJ", "Ελληνικά/01_Έντεχνο", "/tmp/t3.flac", "HAVE_LOSSLESS", "FLAC", 240.0, "", ts, ts),
-        ("balkan||skit", "Unknown", "Album Intro", "Ξένα", "World", "World", "Catalog", "Ξένα/08_World - Balkan", "/tmp/t4.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 45.0, "", ts, ts),
+        ("balkan||skit", "Unknown", "Album Intro", "Ξένα", "World", "World", "Catalog", "Ξένα/13_World - Balkan", "/tmp/t4.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 45.0, "", ts, ts),
     ]
     conn.executemany(
         """
@@ -159,7 +161,7 @@ def env_fixture(tmp_path: Path, monkeypatch):
         INSERT INTO download_queue(norm_key, artist, title, target_crate, batch_id, source, status, attempts, created_at, updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)
         """,
-        ("goran bregovits||kalashnikov", "Goran Bregović", "Kalashnikov", "Ξένα/08_World - Balkan", "B0", "curation", "STALLED", 2, ts, ts),
+        ("goran bregovits||kalashnikov", "Goran Bregović", "Kalashnikov", "Ξένα/13_World - Balkan", "B0", "curation", "STALLED", 2, ts, ts),
     )
     conn.commit()
     conn.close()
@@ -170,13 +172,13 @@ def env_fixture(tmp_path: Path, monkeypatch):
     (b0 / "B0_summary.md").write_text("# B0 Summary\nPilot batch.", encoding="utf-8")
     (b0 / "B0_prune.tsv").write_text(
         "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n"
-        "PRUNE\tCatalog\tMP3\t306.0\t1\tPortishead\tGlory Box\tDISCOG_FILLER\tΞένα/07_Electronic - Club/03_Downtempo & Trip-Hop\t2\n"
-        "KEEP\tCoreDJ\tFLAC\t329.0\t1\tMassive Attack\tTeardrop\tCORE_DJ\tΞένα/07_Electronic - Club/03_Downtempo & Trip-Hop\t1\n",
+        "PRUNE\tCatalog\tMP3\t306.0\t1\tPortishead\tGlory Box\tDISCOG_FILLER\tΞένα/11_Downtempo, Trip-Hop & Breakbeat\t2\n"
+        "KEEP\tCoreDJ\tFLAC\t329.0\t1\tMassive Attack\tTeardrop\tCORE_DJ\tΞένα/11_Downtempo, Trip-Hop & Breakbeat\t1\n",
         encoding="utf-8",
     )
     (b0 / "B0_add.tsv").write_text(
         "decision\tverify\troute_check\ttarget_crate\tartist\ttitle\tmb_album_year\tmb_recording_id\tsources\tscore\twishlist_line\twhy\n"
-        "ADD\tMB_OK\tOK\tΞένα/08_World - Balkan\tShantel\tDisko Partizani\tDisko Partizani (2007)\tmb-1\tauthority:test\t90.0\tShantel - Disko Partizani [World - Balkan | World - Balkan]\tTest\n",
+        "ADD\tMB_OK\tOK\tΞένα/13_World - Balkan\tShantel\tDisko Partizani\tDisko Partizani (2007)\tmb-1\tauthority:test\t90.0\tShantel - Disko Partizani [World - Balkan | World - Balkan]\tTest\n",
         encoding="utf-8",
     )
     (b0 / "B0_rejected_adds.tsv").write_text("reason\ttarget_crate\tartist\ttitle\tdetail\n", encoding="utf-8")
@@ -270,7 +272,7 @@ elif cmd == "export":
     bdir.mkdir(parents=True, exist_ok=True)
     (bdir / f"{{b}}_inventory.tsv").write_text(
         "track_id\\tcrate_rel\\ttier\\tquality\\tduration_sec\\tartist\\ttitle\\tsource\\tartist_crate_cnt\\tflags\\n"
-        "2\\tΞένα/07_Electronic - Club/03_Downtempo & Trip-Hop\\tCatalog\\tMP3\\t306.0\\tPortishead\\tGlory Box\\ttest\\t1\\tVA_SINGLE\\n",
+        "2\\tΞένα/11_Downtempo, Trip-Hop & Breakbeat\\tCatalog\\tMP3\\t306.0\\tPortishead\\tGlory Box\\ttest\\t1\\tVA_SINGLE\\n",
         encoding="utf-8",
     )
 elif cmd == "discover":
@@ -365,7 +367,7 @@ def test_01_health_tabs_and_csrf_origin_guard(env_fixture):
     r_ok = c.post(
         "/api/wishlist/add",
         headers={"Origin": "https://crates.kampisellis.com"},
-        json={"artist": "Morcheeba", "title": "The Sea", "target_crate": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop"},
+        json={"artist": "Morcheeba", "title": "The Sea", "target_crate": "Ξένα/11_Downtempo, Trip-Hop & Breakbeat"},
     )
     assert r_ok.status_code == 200
     assert r_ok.json()["added"] is True
@@ -379,10 +381,10 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
     h = {"Origin": "https://crates.kampisellis.com"}
 
     crates_data = c.get("/api/crates").json()["crates"]
-    assert len(crates_data) == 20
+    assert len(crates_data) == 22
     music_crates = [x for x in crates_data if x["crate_rel"] != "_Προς_Έλεγχο"]
     staging_crates = [x for x in crates_data if x["crate_rel"] == "_Προς_Έλεγχο"]
-    assert len(music_crates) == 19
+    assert len(music_crates) == 21
     assert all(not x["locked"] for x in music_crates)
     assert len(staging_crates) == 1 and staging_crates[0]["locked"] is True
 
@@ -409,7 +411,7 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
         rb = c.post(
             "/api/batches/create",
             headers=h,
-            json={"crates": ["Ξένα/08_World - Balkan"], "batch_id": bid, "offline": True, "include_lb": inc_lb},
+            json={"crates": ["Ξένα/13_World - Balkan"], "batch_id": bid, "offline": True, "include_lb": inc_lb},
         )
         assert rb.status_code == 200
         deadline = time.time() + 5.0
@@ -429,7 +431,7 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     settings: Settings = env_fixture["settings"]
     bdir = settings.curation_dir / "B_PROP"
     bdir.mkdir(parents=True)
-    cr_en = "Ξένα/08_World - Balkan"
+    cr_en = "Ξένα/13_World - Balkan"
     cr_gr = "Ελληνικά/01_Έντεχνο"
 
     inv_rows = [
@@ -441,7 +443,7 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
         {"track_id": "12", "crate_rel": cr_en, "tier": "Catalog", "quality": "FLAC", "duration_sec": "210.0", "artist": "Shantel", "title": "Disko Boy", "source": "s", "artist_crate_cnt": "2", "flags": ""},
         {"track_id": "13", "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3", "duration_sec": "210.0", "artist": "Shantel", "title": "Disko Boy", "source": "s", "artist_crate_cnt": "2", "flags": ""},
         # Cross crate dup -> PRUNE
-        {"track_id": "14", "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3", "duration_sec": "200.0", "artist": "Manu Dibango", "title": "Soul Makossa", "source": "s", "artist_crate_cnt": "1", "flags": "CROSS_CRATE_DUP:Ξένα/03_Funk - Disco - Soul"},
+        {"track_id": "14", "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3", "duration_sec": "200.0", "artist": "Manu Dibango", "title": "Soul Makossa", "source": "s", "artist_crate_cnt": "1", "flags": "CROSS_CRATE_DUP:Ξένα/05_Funk - Disco - Soul"},
         # VA Single -> KEEP
         {"track_id": "15", "crate_rel": cr_en, "tier": "Catalog", "quality": "MP3", "duration_sec": "220.0", "artist": "One Hit", "title": "Good Track", "source": "s", "artist_crate_cnt": "1", "flags": "VA_SINGLE"},
     ]
@@ -488,7 +490,7 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     assert out["11"]["decision"] == "PRUNE"
     assert out["12"]["decision"] == "KEEP"
     assert out["13"]["decision"] == "PRUNE" and out["13"]["reason"] == "SAME_CRATE_DUP"
-    assert out["14"]["decision"] == "PRUNE" and out["14"]["reason"] == "CROSS_CRATE_DUP -> keep in Ξένα/03_Funk - Disco - Soul"
+    assert out["14"]["decision"] == "PRUNE" and out["14"]["reason"] == "CROSS_CRATE_DUP -> keep in Ξένα/05_Funk - Disco - Soul"
     assert out["15"]["decision"] == "KEEP" and out["15"]["reason"] == "VA_SINGLE"
     # Greek bloat kept safely
     assert all(out[str(20 + i)]["decision"] == "KEEP" and out[str(20 + i)]["reason"] == "KEEP_LOW_DATA" for i in range(10))
@@ -515,7 +517,7 @@ def test_04_curation_uniform_toggles_legacy_compat_and_reason_labels(env_fixture
     r2 = c.post(
         "/api/batches/B0/prune-artist",
         headers=h,
-        json={"crate_rel": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "artist": "Massive Attack", "decision": "KEEP"},
+        json={"crate_rel": "Ξένα/11_Downtempo, Trip-Hop & Breakbeat", "artist": "Massive Attack", "decision": "KEEP"},
     )
     assert r2.status_code == 200
     assert r2.json()["changed"] == 1 and r2.json()["protected_coredj"] == 0
@@ -534,7 +536,7 @@ def test_04_curation_uniform_toggles_legacy_compat_and_reason_labels(env_fixture
     assert format_prune_reason("UNRECOGNIZED_SAFE") == "Ασφαλής διατήρηση (μη αναγνωρισμένο)"
     assert format_prune_reason("KEEP_SAFE (10.0%)") == "Ασφαλής διατήρηση (10.0%)"
     assert format_prune_reason("DISCOG_FILLER (3.0% of #1)") == "Filler δισκογραφίας (3.0% of #1)"
-    assert "Funk - Disco - Soul" in format_prune_reason("CROSS_CRATE_DUP -> keep in Ξένα/03_Funk - Disco - Soul")
+    assert "Funk - Disco - Soul" in format_prune_reason("CROSS_CRATE_DUP -> keep in Ξένα/05_Funk - Disco - Soul")
 
 
 def test_05_drain_zero_self_deadlock_mutual_exclusion_and_pause(env_fixture):
@@ -614,7 +616,7 @@ def test_06_execute_prune_only_and_wishlist_dedup_and_requeue(env_fixture):
     qa = c.post(
         "/api/wishlist/add",
         headers=h,
-        json={"artist": "Bonobo", "title": "Cirrus", "target_crate": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop"},
+        json={"artist": "Bonobo", "title": "Cirrus", "target_crate": "Ξένα/11_Downtempo, Trip-Hop & Breakbeat"},
     )
     assert qa.status_code == 200
     assert qa.json()["added"] is True
@@ -630,10 +632,10 @@ def test_07_hard_rules_safe_defaults_and_cross_crate_winner(env_fixture):
     settings: Settings = env_fixture["settings"]
     bdir = settings.curation_dir / "B_HARD"
     bdir.mkdir(parents=True)
-    cr_rock = "Ξένα/01_Rock & Classic Rock"
-    cr_house = "Ξένα/07_Electronic - Club/01_House & Dance-Eurodance"
-    cr_pop = "Ξένα/02_Pop & 80s-90s Classics"
-    cr_funk = "Ξένα/03_Funk - Disco - Soul"
+    cr_rock = "Ξένα/01_Classic, Psychedelic & Garage Rock"
+    cr_house = "Ξένα/09_House & Dance-Eurodance"
+    cr_pop = "Ξένα/04_Pop & 80s-90s Classics"
+    cr_funk = "Ξένα/05_Funk - Disco - Soul"
 
     def row(tid, cr, artist, title, dur, quality="MP3", cnt=1, flags=""):
         return {
@@ -701,7 +703,7 @@ def test_08_safe_default_rel_pop_confidence_gate_and_deezer_signal(env_fixture):
     settings: Settings = env_fixture["settings"]
     from crates.services.tsv_io import read_tsv, write_tsv
 
-    cr_en = "Ξένα/04_Jazz - Blues - Lounge"
+    cr_en = "Ξένα/06_Jazz - Blues - Lounge"
     cr_gr_b = "Ελληνικά/02_Λαϊκό"
 
     def pop(lb=None, top1_lb=0, dz=None, top1_dz=0):
@@ -810,7 +812,7 @@ def test_09_pinned_tracks_toggle_protection_and_persistence(env_fixture):
         "/api/batches/B0/prune-artist",
         headers=h,
         json={
-            "crate_rel": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop",
+            "crate_rel": "Ξένα/11_Downtempo, Trip-Hop & Breakbeat",
             "artist": "Portishead",
             "decision": "PRUNE",
         },
@@ -821,7 +823,7 @@ def test_09_pinned_tracks_toggle_protection_and_persistence(env_fixture):
     # Pinned tracks must never be proposed for PRUNE by short/noise/bloat rules
     bdir = settings.curation_dir / "B_PIN"
     bdir.mkdir(parents=True)
-    cr = "Ξένα/01_Rock & Classic Rock"
+    cr = "Ξένα/01_Classic, Psychedelic & Garage Rock"
     inv_rows = [
         {
             "track_id": "101", "crate_rel": cr, "tier": "Catalog", "quality": "MP3",
@@ -871,7 +873,7 @@ def test_10_deezer_strict_match_listenbrainz_and_api_cache(env_fixture):
     from crates.services.api_cache import ApiCache
     from crates.services.tsv_io import read_tsv, write_tsv
 
-    cr_rock = "Ξένα/01_Rock & Classic Rock"
+    cr_rock = "Ξένα/01_Classic, Psychedelic & Garage Rock"
     cr_gr = "Ελληνικά/01_Έντεχνο"
     bdir = settings.curation_dir / "B_DZ"
     bdir.mkdir(parents=True)
@@ -985,8 +987,8 @@ def test_11_all_greek_threshold_strict_gate_and_pinned_beats_cross_dup(env_fixtu
     from crates.services.tsv_io import read_tsv, write_tsv
 
     cr_gr_hh = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap"
-    cr_en = "Ξένα/01_Rock & Classic Rock"
-    cr_pop = "Ξένα/02_Pop & 80s-90s Classics"
+    cr_en = "Ξένα/01_Classic, Psychedelic & Garage Rock"
+    cr_pop = "Ξένα/04_Pop & 80s-90s Classics"
     bdir = settings.curation_dir / "B_RULES"
     bdir.mkdir(parents=True)
 
@@ -1059,7 +1061,7 @@ def test_12_overview_kpi_noise_or_short_uses_hard_rules(env_fixture):
     settings: Settings = env_fixture["settings"]
     from crates.services.catalog import get_crates_overview
 
-    cr_rock = "Ξένα/01_Rock & Classic Rock"
+    cr_rock = "Ξένα/01_Classic, Psychedelic & Garage Rock"
     conn = sqlite3.connect(str(env_fixture["db_path"]))
     ts = "2026-12-01T10:00:00"
     extra_rows = [
@@ -1106,7 +1108,7 @@ def test_13_curation_add_target_crate_dropdown_and_update(env_fixture):
     assert page.status_code == 200
     assert 'class="select add-crate-select"' in page.text
     assert tc_new in page.text
-    assert "Ξένα/01_Rock &amp; Classic Rock" in page.text
+    assert "Ξένα/01_Classic, Psychedelic &amp; Garage Rock" in page.text
     assert "Επιβεβαιωμένο" in page.text
 
     # Update target_crate via API -> updates target_crate AND rebuilds wishlist_line

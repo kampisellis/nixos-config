@@ -14,7 +14,9 @@ BACKUP_WINDOW_END = (8, 0)
 DEFAULT_DISCOVER_ARTIST_CAP = 5
 MEGA_DISCOVER_ARTIST_CAP = 12
 MEGA_ROCK_CRATES = frozenset({
-    "Ξένα/01_Rock & Classic Rock",
+    "Ξένα/01_Classic, Psychedelic & Garage Rock",
+    "Ξένα/02_Alternative, Indie & New Wave",
+    "Ξένα/03_Hard Rock, Punk & Metal",
     "Ελληνικά/04_Ελληνικό Ροκ",
 })
 EXCLUDED_CURATION_CRATES = frozenset({"_Προς_Έλεγχο"})
@@ -24,8 +26,14 @@ SHORT_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 
-REMIX_EXEMPT_CRATE_PREFIXES = ("Ξένα/07_Electronic - Club/",)
-REMIX_EXEMPT_CRATES = frozenset({"Ξένα/06_Reggae - Dub - Ska"})
+REMIX_EXEMPT_CRATE_PREFIXES: tuple[str, ...] = ()
+REMIX_EXEMPT_CRATES = frozenset({
+    "Ξένα/08_Reggae - Dub - Ska",
+    "Ξένα/09_House & Dance-Eurodance",
+    "Ξένα/10_Techno",
+    "Ξένα/11_Downtempo, Trip-Hop & Breakbeat",
+    "Ξένα/12_Psytrance & Trance",
+})
 
 # Studio remasters / album remixes, e.g. "(Remix 2019)", "(2018 Remix)", "(Remastered 2011)"
 YEAR_REMIX_RE = re.compile(

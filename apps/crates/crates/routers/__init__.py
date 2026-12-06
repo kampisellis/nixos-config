@@ -100,7 +100,12 @@ def short_crate_name(crate_rel: str) -> str:
 def _crate_parent_group(crate_rel: str) -> str:
     if crate_rel.startswith("Ελληνικά/"):
         return "Ελληνικά"
-    if crate_rel.startswith("Ξένα/07_Electronic - Club"):
+    if crate_rel in {
+        "Ξένα/09_House & Dance-Eurodance",
+        "Ξένα/10_Techno",
+        "Ξένα/11_Downtempo, Trip-Hop & Breakbeat",
+        "Ξένα/12_Psytrance & Trance",
+    }:
         return "Ξένα · Electronic - Club"
     if crate_rel.startswith("Ξένα/"):
         return "Ξένα"
