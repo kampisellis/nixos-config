@@ -1,4 +1,4 @@
-"""Deterministic UI Prune Proposal Engine (rules + ListenBrainz/Last.fm popularity, zero LLM)."""
+"""Deterministic UI Prune Proposal Engine (rules + Deezer & ListenBrainz popularity, zero LLM)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from ..config import (
     DEFAULT_DISCOVER_ARTIST_CAP,
     FULL_TITLE_NOISE_RE,
     HARD_NOISE_TOKEN_RE,
-    LASTFM_FATAL_ERRORS,
     MEGA_DISCOVER_ARTIST_CAP,
     MEGA_ROCK_CRATES,
     PRUNE_TSV_FIELDS,
@@ -29,9 +28,17 @@ from ..config import (
     YEAR_REMIX_RE,
     Settings,
     open_db_ro,
-    read_credential_key,
 )
-from ..normalize import has_greek, is_needs_artist, phonetic_key, strip_parens, track_norm_key
+from ..normalize import (
+    has_greek,
+    is_needs_artist,
+    loose_key,
+    phonetic_key,
+    slsk_greek_phonetic_key,
+    strip_parens,
+    track_norm_key,
+)
+from .api_cache import ApiCache
 from .tsv_io import atomic_write_text, read_tsv, write_tsv
 
 USER_AGENT = "dj-crates/1.0 (homelab-personal; contact=local)"
@@ -109,24 +116,6 @@ def _trim_lb_artist_top(raw_list: list) -> list[dict]:
             "length": rec.get("length"),
         })
     return trimmed
-
-
-def _get_lfm_state(sess: requests.Session | None) -> dict:
-    if sess is not None:
-        st = getattr(sess, "_lfm_state", None)
-        if isinstance(st, dict):
-            return st
-    return {"disabled": False, "warned": False, "log": None}
-
-
-def _trip_lfm_breaker(state: dict, err_code: int, message: str = "") -> None:
-    state["disabled"] = True
-    if not state.get("warned"):
-        state["warned"] = True
-        msg = f"[prune-proposals warn] Last.fm disabled for this run (API error {err_code}: {message})"
-        log_fn = state.get("log")
-        if callable(log_fn):
-            log_fn(msg)
 
 
 def _compute_cross_crate_losers(settings: Settings, inv_rows: list[dict]) -> dict[str, str]:
@@ -241,56 +230,151 @@ def _load_pinned_titles(settings: Settings) -> set[str]:
     return out
 
 
-def _empty_popularity(artist: str = "") -> dict:
+def _empty_popularity() -> dict:
     return {
         "lb_tracks": {},
         "top1_lb": 0,
-        "lfm_tracks": {},
-        "top1_lfm": 0,
-        "lfm_artist_names": [artist] if artist else [],
+        "dz_tracks": {},
+        "top1_dz": 0,
     }
 
 
-def _pick_aliases(artist: str, names: list[str], limit: int = 2) -> list[str]:
-    """Distinct aliases written in a different script than the primary artist name."""
-    want_greek = not has_greek(artist)
-    seen = {artist.casefold()}
-    out: list[str] = []
-    for n in names:
-        n = str(n or "").strip()
-        if not n or n.casefold() in seen:
+def _artist_matches(want: str, got: str) -> bool:
+    """Strict script-insensitive exact artist equality (prevents homonym/remix pollution)."""
+    if not want or not got:
+        return False
+    return (
+        (loose_key(want) != "" and loose_key(want) == loose_key(got))
+        or (slsk_greek_phonetic_key(want) != "" and slsk_greek_phonetic_key(want) == slsk_greek_phonetic_key(got))
+        or (phonetic_key(want) != "" and phonetic_key(want) == phonetic_key(got))
+    )
+
+
+def _fetch_deezer_artist_top(
+    artist: str,
+    sess: requests.Session | None,
+    cache: ApiCache | None,
+) -> tuple[dict[str, int], int]:
+    """Resolve artist on Deezer (/search/artist) and fetch /artist/{id}/top?limit=100."""
+    dz_tracks: dict[str, int] = {}
+    if sess is None or not artist.strip():
+        return dz_tracks, 0
+
+    ak = loose_key(artist) or phonetic_key(artist)
+    if not ak:
+        return dz_tracks, 0
+
+    entry = None
+    if cache is not None:
+        hit, cached_val = cache.get("deezer_artist", ak)
+        if hit and isinstance(cached_val, dict):
+            entry = cached_val
+
+    if entry is None:
+        time.sleep(0.25)
+        try:
+            rs = sess.get(
+                "https://api.deezer.com/search/artist",
+                params={"q": artist, "limit": "10"},
+                timeout=12,
+            )
+            if rs.status_code == 200:
+                data = rs.json() or {}
+                cands = [
+                    a for a in (data.get("data") or [])
+                    if isinstance(a, dict) and _artist_matches(artist, str(a.get("name") or ""))
+                ]
+                if cands:
+                    best = max(cands, key=lambda a: int(a.get("nb_fan") or 0))
+                    entry = {
+                        "id": int(best.get("id") or 0),
+                        "name": str(best.get("name") or ""),
+                        "nb_fan": int(best.get("nb_fan") or 0),
+                    }
+                    if cache is not None:
+                        cache.set("deezer_artist", ak, entry, ok=True)
+                else:
+                    entry = {"id": 0, "name": "", "nb_fan": 0}
+                    if cache is not None:
+                        cache.set("deezer_artist", ak, entry, ok=False)
+        except Exception:
+            entry = None
+
+    dz_id = int((entry or {}).get("id") or 0)
+    if dz_id <= 0:
+        return dz_tracks, 0
+
+    top_rows = None
+    if cache is not None:
+        hit, cached_top = cache.get("deezer_artist_top", str(dz_id))
+        if hit and isinstance(cached_top, list):
+            top_rows = cached_top
+
+    if top_rows is None:
+        time.sleep(0.25)
+        try:
+            rt = sess.get(
+                f"https://api.deezer.com/artist/{dz_id}/top",
+                params={"limit": "100"},
+                timeout=12,
+            )
+            if rt.status_code == 200:
+                payload = rt.json() or {}
+                raw_top = payload.get("data")
+                if isinstance(raw_top, list):
+                    top_rows = [
+                        {"title": str(t.get("title") or ""), "rank": int(t.get("rank") or 0)}
+                        for t in raw_top[:100]
+                        if isinstance(t, dict) and str(t.get("title") or "").strip()
+                    ]
+                    if cache is not None:
+                        cache.set("deezer_artist_top", str(dz_id), top_rows, ok=bool(top_rows))
+        except Exception:
+            top_rows = None
+
+    for tr in (top_rows or []):
+        tname = str(tr.get("title") or "").strip()
+        if not tname:
             continue
-        if has_greek(n) != want_greek:
-            continue
-        seen.add(n.casefold())
-        out.append(n)
-        if len(out) >= limit:
-            break
-    return out
+        rank = int(tr.get("rank") or 0)
+        base = _dup_base_title(tname) or tname
+        for tk in {phonetic_key(base), loose_key(base)}:
+            if tk and rank > dz_tracks.get(tk, -1):
+                dz_tracks[tk] = rank
+    top1_dz = max(dz_tracks.values(), default=0)
+    return dz_tracks, top1_dz
 
 
 def _fetch_artist_popularity(
     artist: str,
     sess: requests.Session | None,
-    cache: dict,
-    lastfm_key: str,
+    cache: ApiCache | None,
 ) -> dict:
     """
     Return structured popularity for an artist:
-      lb_tracks/top1_lb  (ListenBrainz top 300 recordings, max total_user_count per title),
-      lfm_tracks/top1_lfm (Last.fm top 200 tracks, max listeners, incl. MB-alias fallback),
-      lfm_artist_names   ([artist, up to 2 alias spellings]).
+      dz_tracks/top1_dz  (Deezer top 100 tracks by rank),
+      lb_tracks/top1_lb  (ListenBrainz top 300 recordings, max total_user_count per title).
     """
-    result = _empty_popularity(artist)
+    result = _empty_popularity()
     if sess is None or not artist.strip():
         return result
 
+    # 1. Deezer artist + top 100 tracks (strong coverage for Greek & international hits)
+    dz_tracks, top1_dz = _fetch_deezer_artist_top(artist, sess, cache)
+    result["dz_tracks"] = dz_tracks
+    result["top1_dz"] = top1_dz
+
+    # 2. MusicBrainz artist MBID -> ListenBrainz top 300 recordings
     ak = phonetic_key(artist)
-    # 1. MusicBrainz artist MBID (+ aliases)
-    mbid_ckey = f"crates_mb_art|{ak}"
-    ambid = cache.get(mbid_ckey, "")
-    search_names: list[str] = []
-    if mbid_ckey not in cache:
+    ambid = ""
+    if cache is not None:
+        hit_mb, cached_mbid = cache.get("crates_mb_art", ak)
+        if hit_mb and isinstance(cached_mbid, str):
+            ambid = cached_mbid
+    else:
+        hit_mb = False
+
+    if not hit_mb:
         time.sleep(1.1)
         got_200 = False
         try:
@@ -302,52 +386,23 @@ def _fetch_artist_popularity(
             if r.status_code == 200:
                 got_200 = True
                 arts = (r.json() or {}).get("artists") or []
-                chosen = None
-                for a in arts:
-                    if phonetic_key(str(a.get("name") or "")) == ak:
-                        chosen = a
-                        break
-                if chosen is None and arts:
-                    chosen = arts[0]
+                chosen = next(
+                    (a for a in arts if phonetic_key(str(a.get("name") or "")) == ak),
+                    arts[0] if arts else None,
+                )
                 if chosen is not None:
                     ambid = str(chosen.get("id") or "")
-                    search_names = [str(chosen.get("name") or "")] + [
-                        str(al.get("name") or "") for al in (chosen.get("aliases") or [])
-                    ]
         except Exception:
             ambid = ""
-        if got_200:
-            cache[mbid_ckey] = ambid
+        if got_200 and cache is not None:
+            cache.set("crates_mb_art", ak, ambid, ok=bool(ambid))
 
-    mb_names: list[str] = []
     if ambid:
-        alias_ckey = f"crates_mb_aliases|{ambid}"
-        if alias_ckey not in cache:
-            names = [n for n in search_names if n]
-            if has_greek(artist):
-                time.sleep(1.1)
-                try:
-                    ra = sess.get(
-                        f"https://musicbrainz.org/ws/2/artist/{ambid}",
-                        params={"inc": "aliases", "fmt": "json"},
-                        timeout=12,
-                    )
-                    if ra.status_code == 200:
-                        j = ra.json() or {}
-                        names = [str(j.get("name") or "")] + [str(al.get("name") or "") for al in (j.get("aliases") or [])]
-                        names = [n for n in names if n]
-                        cache[alias_ckey] = names
-                except Exception:
-                    pass
-            elif names:
-                cache[alias_ckey] = names
-        mb_names = [n for n in (cache.get(alias_ckey) or []) if isinstance(n, str)]
-    result["lfm_artist_names"] = [artist] + _pick_aliases(artist, mb_names)
-
-    # 2. ListenBrainz top recordings (up to 300, dedup by normalized title, max users)
-    if ambid:
-        lb_ckey = f"lb_artist_top|{ambid}"
-        lb_data = cache.get(lb_ckey)
+        lb_data = None
+        if cache is not None:
+            hit_lb, cached_lb = cache.get("lb_artist_top", ambid)
+            if hit_lb and isinstance(cached_lb, list):
+                lb_data = cached_lb
         if lb_data is None:
             time.sleep(0.35)
             try:
@@ -357,7 +412,8 @@ def _fetch_artist_popularity(
                 )
                 if rl.status_code == 200 and isinstance(rl.json(), list):
                     lb_data = _trim_lb_artist_top(rl.json())
-                    cache[lb_ckey] = lb_data
+                    if cache is not None:
+                        cache.set("lb_artist_top", ambid, lb_data, ok=bool(lb_data))
             except Exception:
                 lb_data = None
         if isinstance(lb_data, list):
@@ -365,131 +421,13 @@ def _fetch_artist_popularity(
                 rname = str(rec.get("recording_name") or "").strip()
                 if not rname:
                     continue
-                tk = phonetic_key(_dup_base_title(rname) or rname)
+                base = _dup_base_title(rname) or rname
                 users = int(rec.get("total_user_count") or 0)
-                if tk and users > result["lb_tracks"].get(tk, -1):
-                    result["lb_tracks"][tk] = users
+                for tk in {phonetic_key(base), loose_key(base)}:
+                    if tk and users > result["lb_tracks"].get(tk, -1):
+                        result["lb_tracks"][tk] = users
     result["top1_lb"] = max(result["lb_tracks"].values(), default=0)
-
-    # 3. Last.fm artist.getTopTracks (limit 200) with alias fallback + circuit-breaker
-    lfm_state = _get_lfm_state(sess)
-    if lastfm_key and not lfm_state.get("disabled"):
-        def _query(name: str) -> int:
-            if lfm_state.get("disabled"):
-                return max(result["lfm_tracks"].values(), default=0)
-            ckey = f"crates_lfm_art200|{phonetic_key(name)}|{name.casefold()}"
-            data = cache.get(ckey)
-            if data is None:
-                time.sleep(0.3)
-                try:
-                    rf = sess.get(
-                        "https://ws.audioscrobbler.com/2.0/",
-                        params={
-                            "method": "artist.gettoptracks",
-                            "artist": name,
-                            "api_key": lastfm_key,
-                            "format": "json",
-                            "limit": "200",
-                        },
-                        timeout=12,
-                    )
-                    if rf.status_code == 200:
-                        payload = rf.json()
-                        if isinstance(payload, dict) and payload.get("error") is not None:
-                            err_raw = payload.get("error")
-                            err_code = int(err_raw) if str(err_raw).isdigit() else 0
-                            if err_code in LASTFM_FATAL_ERRORS:
-                                _trip_lfm_breaker(lfm_state, err_code, str(payload.get("message") or ""))
-                            return max(result["lfm_tracks"].values(), default=0)
-                        data = payload
-                        cache[ckey] = data
-                except Exception:
-                    data = None
-            tracks = ((data or {}).get("toptracks") or {}).get("track") or [] if isinstance(data, dict) else []
-            for tr in tracks[:200]:
-                tname = str(tr.get("name") or "").strip()
-                if not tname:
-                    continue
-                tk = phonetic_key(_dup_base_title(tname) or tname)
-                listeners = int(tr.get("listeners") or 0)
-                if tk and listeners > result["lfm_tracks"].get(tk, -1):
-                    result["lfm_tracks"][tk] = listeners
-            return max(result["lfm_tracks"].values(), default=0)
-
-        names = result["lfm_artist_names"]
-        best = _query(names[0])
-        if (has_greek(artist) or best < 5000) and not lfm_state.get("disabled"):
-            for alt in names[1:3]:
-                if lfm_state.get("disabled"):
-                    break
-                best = _query(alt)
-    result["top1_lfm"] = max(result["lfm_tracks"].values(), default=0)
     return result
-
-
-def _fetch_lastfm_track_listeners(
-    artist_names: list[str],
-    title: str,
-    sess: requests.Session | None,
-    cache: dict,
-    lastfm_key: str,
-) -> tuple[int | None, bool]:
-    """Return (listeners_or_None, made_network_call). Caches hits and genuine misses (-1), never API/network errors."""
-    if not artist_names:
-        return None, False
-    clean = _dup_base_title(title) or title
-    ckey = f"crates_lfm_trk|{phonetic_key(artist_names[0])}|{phonetic_key(clean)}"
-    if ckey in cache:
-        val = cache[ckey]
-        if isinstance(val, int) and val >= 0:
-            return val, False
-        return None, False
-    lfm_state = _get_lfm_state(sess)
-    if sess is None or not lastfm_key or lfm_state.get("disabled"):
-        return None, False
-    saw_200_miss = False
-    made_call = False
-    for name in artist_names[:2]:
-        if lfm_state.get("disabled"):
-            break
-        time.sleep(0.25)
-        made_call = True
-        try:
-            rt = sess.get(
-                "https://ws.audioscrobbler.com/2.0/",
-                params={
-                    "method": "track.getInfo",
-                    "artist": name,
-                    "track": clean,
-                    "api_key": lastfm_key,
-                    "format": "json",
-                    "autocorrect": "1",
-                },
-                timeout=12,
-            )
-            if rt.status_code != 200:
-                continue
-            j = rt.json() or {}
-            if isinstance(j, dict) and j.get("error") is not None:
-                err_raw = j.get("error")
-                err_code = int(err_raw) if str(err_raw).isdigit() else 0
-                if err_code in LASTFM_FATAL_ERRORS:
-                    _trip_lfm_breaker(lfm_state, err_code, str(j.get("message") or ""))
-                    return None, True
-                saw_200_miss = True
-                continue
-            if isinstance(j, dict):
-                listeners = (j.get("track") or {}).get("listeners")
-                if listeners not in (None, ""):
-                    val = int(listeners)
-                    cache[ckey] = val
-                    return val, True
-                saw_200_miss = True
-        except Exception:
-            continue
-    if saw_200_miss and not lfm_state.get("disabled"):
-        cache[ckey] = -1
-    return None, made_call
 
 
 
@@ -554,134 +492,106 @@ def generate_prune_proposals(
             continue
         catalog_by_crate_artist[(r.get("crate_rel", ""), r.get("artist", ""))].append(r)
 
-    cache = _load_json(settings.discover_cache_path)
-    cache_dirty = False
     auth_nks = _load_authority_titles(settings)
     pinned_nks = _load_pinned_titles(settings)
-    lastfm_key = "" if offline else read_credential_key(
-        "lastfm_env",
-        "LASTFM_API_KEY",
-        settings.credentials_dir,
-        "/var/lib/secrets/lastfm.env",
-    )
+    cache = ApiCache(settings.api_cache_path) if not offline else None
     sess = None
     if not offline:
         sess = requests.Session()
         sess.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
-        sess._lfm_state = {"disabled": False, "warned": False, "log": _log}  # type: ignore[attr-defined]
 
     # Decide bloat pruning per (crate, artist) — relative popularity with Safe Default (KEEP)
     bloat_prune_ids: dict[str, str] = {}
     bloat_keep_reason: dict[str, str] = {}
-    for (cr, artist), rows in catalog_by_crate_artist.items():
-        thresh = 15 if cr in MEGA_ROCK_CRATES else 10
-        if len(rows) < thresh:
-            continue
-        pop = _fetch_artist_popularity(artist, sess, cache, lastfm_key) if sess else _empty_popularity(artist)
-        if sess:
-            cache_dirty = True
+    try:
+        for (cr, artist), rows in catalog_by_crate_artist.items():
+            thresh = 15 if cr in MEGA_ROCK_CRATES else 10
+            if len(rows) < thresh:
+                continue
+            pop = _fetch_artist_popularity(artist, sess, cache) if sess else _empty_popularity()
 
-        lb_tracks = pop.get("lb_tracks") or {}
-        lfm_tracks = pop.get("lfm_tracks") or {}
-        top1_lb = int(pop.get("top1_lb") or 0)
-        top1_lfm = int(pop.get("top1_lfm") or 0)
-        lfm_names = list(pop.get("lfm_artist_names") or [artist])
-        lb_valid = top1_lb >= 500
-        lfm_valid = top1_lfm >= 5000
-        is_greek_crate = cr.startswith("Ελληνικά/")
+            lb_tracks = pop.get("lb_tracks") or {}
+            dz_tracks = pop.get("dz_tracks") or {}
+            top1_lb = int(pop.get("top1_lb") or 0)
+            top1_dz = int(pop.get("top1_dz") or 0)
+            lb_valid = top1_lb >= 500
+            dz_valid = top1_dz >= 1000
+            is_greek_crate = cr.startswith("Ελληνικά/")
 
-        info: dict[str, dict] = {}
-        matched_cnt = 0
-        for r in rows:
-            tid = str(r.get("track_id"))
-            title = r.get("title", "")
-            tk = phonetic_key(_dup_base_title(title) or title)
-            ratios: list[float] = []
-            if lb_valid and tk in lb_tracks:
-                ratios.append(lb_tracks[tk] / top1_lb)
-            if lfm_valid and tk in lfm_tracks:
-                ratios.append(lfm_tracks[tk] / top1_lfm)
-            rel_pop = max(ratios) if ratios else None
-            if rel_pop is not None:
-                matched_cnt += 1
-            info[tid] = {"row": r, "rel_pop": rel_pop}
-
-        gate_ok = (lb_valid or lfm_valid) and matched_cnt > 0
-        if gate_ok:
-            matched_ratio = matched_cnt / len(rows)
-            if is_greek_crate:
-                gate_ok = matched_ratio >= 0.60
-            elif matched_ratio < 0.40:
-                gate_ok = False
-        if not gate_ok:
-            _log(f"[prune-proposals] KEEP_LOW_DATA: {artist} ({len(rows)} tracks in {cr}, matched={matched_cnt})")
+            info: dict[str, dict] = {}
+            matched_cnt = 0
             for r in rows:
-                bloat_keep_reason[str(r.get("track_id"))] = "KEEP_LOW_DATA"
-            continue
+                tid = str(r.get("track_id"))
+                title = r.get("title", "")
+                base_title = _dup_base_title(title) or title
+                tk = phonetic_key(base_title)
+                lk = loose_key(base_title)
+                ratios: list[float] = []
+                if lb_valid:
+                    lb_val = lb_tracks.get(tk) if tk in lb_tracks else lb_tracks.get(lk)
+                    if lb_val is not None:
+                        ratios.append(lb_val / top1_lb)
+                if dz_valid:
+                    dz_val = dz_tracks.get(tk) if tk in dz_tracks else dz_tracks.get(lk)
+                    if dz_val is not None:
+                        ratios.append(dz_val / top1_dz)
+                rel_pop = max(ratios) if ratios else None
+                if rel_pop is not None:
+                    matched_cnt += 1
+                info[tid] = {"row": r, "rel_pop": rel_pop}
 
-        # Targeted Last.fm track.getInfo for unmatched tracks (persistent cache; <=25 new HTTP calls/artist)
-        if lfm_valid and sess is not None and lastfm_key and not _get_lfm_state(sess).get("disabled"):
-            budget = 25
+            gate_ok = (lb_valid or dz_valid) and matched_cnt > 0
+            if gate_ok:
+                matched_ratio = matched_cnt / len(rows)
+                if is_greek_crate:
+                    gate_ok = matched_ratio >= 0.60
+                elif matched_ratio < 0.40:
+                    gate_ok = False
+            if not gate_ok:
+                _log(f"[prune-proposals] KEEP_LOW_DATA: {artist} ({len(rows)} tracks in {cr}, matched={matched_cnt})")
+                for r in rows:
+                    bloat_keep_reason[str(r.get("track_id"))] = "KEEP_LOW_DATA"
+                continue
+
+            top_k = 8 if cr in MEGA_ROCK_CRATES else 5
+            soft_ceiling = 25 if cr in MEGA_ROCK_CRATES else 15
+            prune_thresh = 0.05 if is_greek_crate else 0.08
+
+            matched_rows: list[tuple[tuple, str, float]] = []
             for tid, it in info.items():
-                if _get_lfm_state(sess).get("disabled"):
-                    break
-                if it["rel_pop"] is not None or tid in same_crate_dup_ids:
-                    continue
                 r = it["row"]
-                nk_u = track_norm_key(artist, r.get("title", ""))
-                if nk_u in pinned_nks or nk_u in auth_nks:
+                if tid in same_crate_dup_ids:
                     continue
-                listeners, made_call = _fetch_lastfm_track_listeners(
-                    lfm_names, r.get("title", ""), sess if budget > 0 else None, cache, lastfm_key
-                )
-                if made_call:
-                    budget -= 1
-                    cache_dirty = True
-                if listeners is not None:
-                    it["rel_pop"] = listeners / top1_lfm
+                nk = track_norm_key(artist, r.get("title", ""))
+                if nk in pinned_nks:
+                    bloat_keep_reason[tid] = "KEEP_PINNED"
+                    continue
+                if nk in auth_nks:
+                    bloat_keep_reason[tid] = "KEEP_AUTHORITY"
+                    continue
+                if it["rel_pop"] is None:
+                    bloat_keep_reason[tid] = "UNRECOGNIZED_SAFE"
+                    continue
+                is_flac = 1 if (r.get("quality") or "").upper() == "FLAC" else 0
+                matched_rows.append(((-it["rel_pop"], -is_flac, (r.get("title") or "").casefold(), int(tid or 0)), tid, it["rel_pop"]))
 
-        top_k = 8 if cr in MEGA_ROCK_CRATES else 5
-        soft_ceiling = 25 if cr in MEGA_ROCK_CRATES else 15
-        prune_thresh = 0.05 if is_greek_crate else 0.08
-
-        matched_rows: list[tuple[tuple, str, float]] = []
-        for tid, it in info.items():
-            r = it["row"]
-            if tid in same_crate_dup_ids:
-                continue
-            nk = track_norm_key(artist, r.get("title", ""))
-            if nk in pinned_nks:
-                bloat_keep_reason[tid] = "KEEP_PINNED"
-                continue
-            if nk in auth_nks:
-                bloat_keep_reason[tid] = "KEEP_AUTHORITY"
-                continue
-            if it["rel_pop"] is None:
-                bloat_keep_reason[tid] = "UNRECOGNIZED_SAFE"
-                continue
-            is_flac = 1 if (r.get("quality") or "").upper() == "FLAC" else 0
-            matched_rows.append(((-it["rel_pop"], -is_flac, (r.get("title") or "").casefold(), int(tid or 0)), tid, it["rel_pop"]))
-
-        matched_rows.sort(key=lambda x: x[0])
-        kept_matched = 0
-        for _rank, tid, rel_pop in matched_rows:
-            pct = round(rel_pop * 100, 1)
-            if kept_matched < top_k:
-                kept_matched += 1
-                bloat_keep_reason[tid] = f"KEEP_TOP ({pct}%)"
-            elif rel_pop < prune_thresh:
-                bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1)"
-            elif kept_matched < soft_ceiling:
-                kept_matched += 1
-                bloat_keep_reason[tid] = f"KEEP_POPULAR ({pct}%)" if rel_pop >= 0.15 else f"KEEP_SAFE ({pct}%)"
-            else:
-                bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1, >cap {soft_ceiling})"
-
-    if cache_dirty:
-        try:
-            atomic_write_text(settings.discover_cache_path, json.dumps(cache, ensure_ascii=False))
-        except Exception:
-            pass
+            matched_rows.sort(key=lambda x: x[0])
+            kept_matched = 0
+            for _rank, tid, rel_pop in matched_rows:
+                pct = round(rel_pop * 100, 1)
+                if kept_matched < top_k:
+                    kept_matched += 1
+                    bloat_keep_reason[tid] = f"KEEP_TOP ({pct}%)"
+                elif rel_pop < prune_thresh:
+                    bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1)"
+                elif kept_matched < soft_ceiling:
+                    kept_matched += 1
+                    bloat_keep_reason[tid] = f"KEEP_POPULAR ({pct}%)" if rel_pop >= 0.15 else f"KEEP_SAFE ({pct}%)"
+                else:
+                    bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1, >cap {soft_ceiling})"
+    finally:
+        if cache is not None:
+            cache.close()
 
     # Build final PRUNE TSV rows
     out_rows: list[dict] = []

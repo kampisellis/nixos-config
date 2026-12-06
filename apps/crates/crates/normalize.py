@@ -22,6 +22,17 @@ STOPWORDS = {
     "in", "on", "a", "an", "feat", "ft", "vs", "dj", "mc",
 }
 
+_G2GR = [
+    ("th", "θ"), ("ps", "ψ"), ("ks", "ξ"), ("mp", "μπ"), ("nt", "ντ"), ("gk", "γκ"), ("gg", "γγ"),
+    ("ou", "ου"), ("oy", "ου"), ("ai", "αι"), ("ei", "ει"), ("oi", "οι"), ("ch", "χ"), ("kh", "χ"),
+    ("ts", "τσ"), ("tz", "τζ"),
+]
+_G2GR_SINGLE = {
+    "a": "α", "b": "μπ", "c": "κ", "d": "δ", "e": "ε", "f": "φ", "g": "γ", "h": "η", "i": "ι",
+    "j": "ξ", "k": "κ", "l": "λ", "m": "μ", "n": "ν", "o": "ο", "p": "π", "q": "θ", "r": "ρ",
+    "s": "σ", "t": "τ", "u": "υ", "v": "β", "w": "ω", "x": "ξ", "y": "υ", "z": "ζ",
+}
+
 
 def strip_accents(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", s or "") if unicodedata.category(c) != "Mn")
@@ -55,6 +66,54 @@ def phonetic_key(s: str) -> str:
 
 def track_norm_key(artist: str, title: str) -> str:
     return f"{phonetic_key(artist)}||{phonetic_key(strip_parens(title) or title)}"
+
+
+def slsk_greek_phonetic_key(s: str) -> str:
+    """Symmetric phonetic key mapping Greek and Greeklish variants to one form (including oy -> u)."""
+    s = strip_accents((s or "").lower())
+    s = re.sub(r"αυ(?=[θκξπστφχψ])", "af", s)
+    s = re.sub(r"ευ(?=[θκξπστφχψ])", "ef", s)
+    s = s.replace("αυ", "av").replace("ευ", "ev")
+    s = s.replace("νγκ", "g").replace("νγ", "g")
+    for gr, lat in DIGRAPHS_PHONETIC:
+        s = s.replace(gr, lat)
+    s = "".join(GREEK_PHONETIC.get(ch, ch) for ch in s)
+    s = re.sub(r"(?<=[a-z])8|8(?=[a-z])", "th", s)
+    s = re.sub(r"a[uy](?=[tkxpsfch])", "af", s)
+    s = re.sub(r"e[uy](?=[tkxpsfch])", "ef", s)
+    s = s.replace("au", "av").replace("ay", "av").replace("eu", "ev").replace("ey", "ev")
+    s = s.replace("ou", "u").replace("oy", "u")
+    s = s.replace("ai", "e").replace("ei", "i").replace("oi", "i").replace("yi", "i").replace("ui", "i")
+    s = s.replace("mp", "b").replace("nt", "d").replace("gk", "g").replace("ng", "g")
+    s = s.replace("ch", "h").replace("kh", "h").replace("ks", "h").replace("ph", "f")
+    s = s.replace("x", "h").replace("c", "k").replace("y", "i").replace("w", "o")
+    s = re.sub(r"[^\w\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"([a-z])\1+", r"\1", s)
+
+
+def greeklish_to_greek(s: str) -> str:
+    """Heuristic (unaccented, lowercase) Greeklish -> Greek transliteration."""
+    s = strip_accents((s or "").lower())
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        for lat, gr in _G2GR:
+            if s.startswith(lat, i):
+                out.append(gr)
+                i += len(lat)
+                break
+        else:
+            out.append(_G2GR_SINGLE.get(s[i], s[i]))
+            i += 1
+    txt = "".join(out)
+    return re.sub(r"σ(?=$|[^\w])", "ς", txt)
+
+
+def loose_key(s: str) -> str:
+    """Script-insensitive artist/title key: Greeklish and Greek spellings collapse together."""
+    base = s if has_greek(s) else greeklish_to_greek(s)
+    return phonetic_key(base).replace("v", "b")
 
 
 def tokens(s: str) -> set[str]:

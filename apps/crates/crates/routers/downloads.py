@@ -38,7 +38,9 @@ class WishlistAddBody(BaseModel):
 
 
 class WishlistRemoveBody(BaseModel):
-    raw_line: str
+    raw_line: str = ""
+    id: int | None = None
+    norm_key: str = ""
 
 
 class RequeueStalledBody(BaseModel):
@@ -170,8 +172,16 @@ def wishlist_add_api(request: Request, body: WishlistAddBody):
 
 @router.post("/api/wishlist/remove")
 def wishlist_remove_api(request: Request, body: WishlistRemoveBody):
-    removed = remove_from_wishlist(request.app.state.settings, body.raw_line)
-    return {"ok": True, "removed": removed}
+    try:
+        removed = remove_from_wishlist(
+            request.app.state.settings,
+            raw_line=body.raw_line,
+            item_id=body.id,
+            norm_key=body.norm_key,
+        )
+        return {"ok": True, "removed": removed}
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
 @router.post("/api/stalled/requeue")

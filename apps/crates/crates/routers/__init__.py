@@ -48,21 +48,14 @@ _REJECTED_REASON_MAP = {
     "MB_MISS_AUTO_REJECT": "Δεν βρέθηκε στο MusicBrainz",
     "DJ_FILTER_REJECTED": "Απορρίφθηκε (DJ φίλτρο)",
     "DUP_IN_WISHLIST": "Ήδη στο wishlist",
-    "DUP_IN_BACKLOG": "Ήδη στο backlog",
-    "TIER_C_LOCKED": "Κλειδωμένος φάκελος",
+    "DUP_IN_BACKLOG": "Ήδη στην ουρά",
 }
 
 _GROUP_ORDER = [
-    "Έντεχνο",
-    "Λαϊκό",
-    "Ρεμπέτικο",
-    "Ελληνικό Ροκ & Ποπ",
-    "Παραδοσιακό & Νησιώτικα",
-    "Ελληνικό Hip-Hop & Rap",
-    "Rock, Pop & Urban",
-    "Electronic & Club",
-    "World & Soundtracks",
-    "Προς Έλεγχο",
+    "Ελληνικά",
+    "Ξένα",
+    "Ξένα · Electronic - Club",
+    "Staging",
     "Λοιπά",
 ]
 
@@ -105,26 +98,14 @@ def short_crate_name(crate_rel: str) -> str:
 
 
 def _crate_parent_group(crate_rel: str) -> str:
-    if crate_rel.startswith("Ελληνικά/01_Έντεχνο"):
-        return "Έντεχνο"
-    if crate_rel.startswith("Ελληνικά/02_Λαϊκό"):
-        return "Λαϊκό"
-    if crate_rel.startswith("Ελληνικά/03_Ρεμπέτικο"):
-        return "Ρεμπέτικο"
-    if crate_rel in {"Ελληνικά/04_Ελληνικό Ροκ", "Ελληνικά/06_Ποπ & Ελαφρολαϊκό"}:
-        return "Ελληνικό Ροκ & Ποπ"
-    if crate_rel.startswith("Ελληνικά/05_Παραδοσιακό & Νησιώτικα"):
-        return "Παραδοσιακό & Νησιώτικα"
-    if crate_rel.startswith("Ελληνικά/07_Ελληνικό Hip-Hop & Rap"):
-        return "Ελληνικό Hip-Hop & Rap"
+    if crate_rel.startswith("Ελληνικά/"):
+        return "Ελληνικά"
     if crate_rel.startswith("Ξένα/07_Electronic - Club"):
-        return "Electronic & Club"
-    if crate_rel in {"Ξένα/08_World - Balkan", "Ξένα/09_Soundtracks & Ambient"}:
-        return "World & Soundtracks"
+        return "Ξένα · Electronic - Club"
     if crate_rel.startswith("Ξένα/"):
-        return "Rock, Pop & Urban"
+        return "Ξένα"
     if crate_rel == "_Προς_Έλεγχο":
-        return "Προς Έλεγχο"
+        return "Staging"
     return "Λοιπά"
 
 

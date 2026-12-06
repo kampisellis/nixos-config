@@ -20,6 +20,7 @@ class CreateBatchBody(BaseModel):
     batch_id: str = ""
     top_n: int = 120
     offline: bool = False
+    include_lb: bool = False
 
 
 @router.get("/crates", response_class=HTMLResponse)
@@ -84,6 +85,7 @@ def create_batch_api(request: Request, body: CreateBatchBody):
             batch_id=body.batch_id,
             top_n=body.top_n,
             offline=body.offline,
+            include_lb=body.include_lb,
         )
         return {"ok": True, "job": job}
     except ValueError as exc:

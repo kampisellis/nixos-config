@@ -1,13 +1,13 @@
-"""Read-only catalog queries, 41-crate metrics, track search, and dedup checks."""
+"""Read-only catalog queries, 20-crate metrics, track search, and dedup checks."""
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections import Counter, defaultdict
 
 from ..config import (
-    CRATE_TIERS,
     EXCLUDED_CURATION_CRATES,
     MEGA_ROCK_CRATES,
     SHORT_SKIT_KEYWORD_RE,
@@ -19,7 +19,7 @@ from .prune_proposals import is_hard_noise_title
 
 
 def load_crates_schema(settings: Settings) -> list[dict]:
-    """Load crates_schema.json and enrich each crate with canonical grouping and Tier."""
+    """Load crates_schema.json and enrich each crate with canonical grouping."""
     if not settings.crates_schema_path.is_file():
         return []
     data = json.loads(settings.crates_schema_path.read_text(encoding="utf-8"))
@@ -30,22 +30,16 @@ def load_crates_schema(settings: Settings) -> list[dict]:
         leaf = re.sub(r"^\d+_", "", cr.split("/")[-1]).strip()
         if not rhythms:
             canon_grp = ""
-        elif (
-            len(rhythms) == 1
-            or cr.startswith("Ελληνικά/05_Παραδοσιακό & Νησιώτικα/01_")
-            or cr == "Ελληνικά/06_Ποπ & Ελαφρολαϊκό"
-        ):
+        elif len(rhythms) == 1 or cr == "Ελληνικά/06_Ποπ & Ελαφρολαϊκό":
             canon_grp = rhythms[0]
         else:
             canon_grp = leaf
-        tier = CRATE_TIERS.get(cr, "C")
         out.append({
             "crate_rel": cr,
             "short_name": leaf if cr != "_Προς_Έλεγχο" else "_Προς_Έλεγχο",
             "language": c.get("language", ""),
             "genre": c.get("genre", ""),
             "rhythm": canon_grp,
-            "tier": tier,
             "locked": cr in EXCLUDED_CURATION_CRATES,
             "group_label": "Ελληνικά" if cr.startswith("Ελληνικά/") else ("Ξένα" if cr.startswith("Ξένα/") else "Έλεγχος"),
         })
@@ -106,6 +100,11 @@ def get_overview_stats(settings: Settings) -> dict:
         active = int(d["total_active"] or 0)
         flac = int(d["flac"] or 0)
         d["flac_pct"] = round((flac / active) * 100.0, 1) if active > 0 else 0.0
+        try:
+            q_cnt = conn.execute("SELECT count(*) FROM download_queue WHERE status='PENDING'").fetchone()
+            d["queued"] = int(q_cnt[0] or 0)
+        except sqlite3.Error:
+            pass
         d["db_available"] = True
         return d
     finally:
@@ -237,7 +236,6 @@ def search_tracks(
         items = []
         for r in rows:
             d = dict(r)
-            d["crate_tier"] = CRATE_TIERS.get(d["crate_rel"], "C")
             d["crate_locked"] = d["crate_rel"] in EXCLUDED_CURATION_CRATES
             items.append(d)
         return {"total": total, "items": items, "limit": limit, "offset": offset}

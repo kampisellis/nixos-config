@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -19,9 +20,32 @@ APPS_DIR = Path(__file__).resolve().parent.parent
 if str(APPS_DIR) not in sys.path:
     sys.path.insert(0, str(APPS_DIR))
 
-from crates.config import CRATE_TIERS, Settings  # noqa: E402
+from crates.config import Settings  # noqa: E402
 from crates.main import create_app  # noqa: E402
 from crates.services.prune_proposals import generate_prune_proposals  # noqa: E402
+
+_V2_CRATES = [
+    "Ελληνικά/01_Έντεχνο",
+    "Ελληνικά/02_Λαϊκό",
+    "Ελληνικά/03_Ρεμπέτικο",
+    "Ελληνικά/04_Ελληνικό Ροκ",
+    "Ελληνικά/05_Παραδοσιακό & Νησιώτικα",
+    "Ελληνικά/06_Ποπ & Ελαφρολαϊκό",
+    "Ελληνικά/07_Ελληνικό Hip-Hop & Rap",
+    "Ξένα/01_Rock & Classic Rock",
+    "Ξένα/02_Pop & 80s-90s Classics",
+    "Ξένα/03_Funk - Disco - Soul",
+    "Ξένα/04_Jazz - Blues - Lounge",
+    "Ξένα/05_Hip-Hop & R&B",
+    "Ξένα/06_Reggae - Dub - Ska",
+    "Ξένα/07_Electronic - Club/01_House & Dance-Eurodance",
+    "Ξένα/07_Electronic - Club/02_Techno",
+    "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop",
+    "Ξένα/07_Electronic - Club/04_Psytrance & Trance",
+    "Ξένα/08_World - Balkan",
+    "Ξένα/09_Soundtracks & Ambient",
+    "_Προς_Έλεγχο",
+]
 
 SCHEMA_SQL = """
 CREATE TABLE tracks (
@@ -60,12 +84,31 @@ CREATE TABLE tracks (
     mb_album TEXT DEFAULT '',
     lossless_only INTEGER DEFAULT 0
 );
+CREATE TABLE download_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    norm_key TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    target_crate TEXT DEFAULT '',
+    batch_id TEXT DEFAULT '',
+    source TEXT DEFAULT 'curation',
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    attempts INTEGER DEFAULT 0,
+    lossless_only INTEGER DEFAULT 0,
+    youtube_url TEXT DEFAULT '',
+    last_error TEXT DEFAULT '',
+    next_retry_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(norm_key, batch_id)
+);
+CREATE INDEX idx_dq_status ON download_queue(status, batch_id);
 """
 
 
 def _seed_crates_schema(path: Path) -> None:
     crates = []
-    for cr in CRATE_TIERS:
+    for cr in _V2_CRATES:
         if cr == "_Προς_Έλεγχο":
             crates.append({"rel_path": cr, "language": "", "genre": "", "rhythms": []})
         else:
@@ -101,7 +144,7 @@ def env_fixture(tmp_path: Path, monkeypatch):
     rows = [
         ("masive atack||teardrop", "Massive Attack", "Teardrop", "Ξένα", "Downtempo", "Downtempo", "CoreDJ", "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "/tmp/t1.flac", "HAVE_LOSSLESS", "FLAC", 329.0, "Dummy", ts, ts),
         ("portishead||glori box", "Portishead", "Glory Box", "Ξένα", "Downtempo", "Downtempo", "Catalog", "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop", "/tmp/t2.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 306.0, "Dummy", ts, ts),
-        ("sokratis malamas||prigkipesa", "Σωκράτης Μάλαμας", "Πριγκιπέσα", "Ελληνικά", "Έντεχνο", "Ζεϊμπέκικο", "CoreDJ", "Ελληνικά/01_Έντεχνο/03_Ζεϊμπέκικα & Χασάπικα", "/tmp/t3.flac", "HAVE_LOSSLESS", "FLAC", 240.0, "", ts, ts),
+        ("sokratis malamas||prigkipesa", "Σωκράτης Μάλαμας", "Πριγκιπέσα", "Ελληνικά", "Έντεχνο", "Ζεϊμπέκικο", "CoreDJ", "Ελληνικά/01_Έντεχνο", "/tmp/t3.flac", "HAVE_LOSSLESS", "FLAC", 240.0, "", ts, ts),
         ("balkan||skit", "Unknown", "Album Intro", "Ξένα", "World", "World", "Catalog", "Ξένα/08_World - Balkan", "/tmp/t4.mp3", "HAVE_LOSSY_UPGRADE", "MP3", 45.0, "", ts, ts),
     ]
     conn.executemany(
@@ -110,6 +153,13 @@ def env_fixture(tmp_path: Path, monkeypatch):
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         rows,
+    )
+    conn.execute(
+        """
+        INSERT INTO download_queue(norm_key, artist, title, target_crate, batch_id, source, status, attempts, created_at, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        """,
+        ("goran bregovits||kalashnikov", "Goran Bregović", "Kalashnikov", "Ξένα/08_World - Balkan", "B0", "curation", "STALLED", 2, ts, ts),
     )
     conn.commit()
     conn.close()
@@ -130,27 +180,18 @@ def env_fixture(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
     (b0 / "B0_rejected_adds.tsv").write_text("reason\ttarget_crate\tartist\ttitle\tdetail\n", encoding="utf-8")
-
-    # Seed backlog & stalled
-    (curation_dir / "wishlist_backlog.tsv").write_text(
-        "batch_id\tstatus\truns_in_wishlist\ttarget_crate\tartist\ttitle\tnorm_key\twishlist_line\tadded_at\tupdated_at\n"
-        "B0\tSTALLED\t2\tΞένα/08_World - Balkan\tGoran Bregović\tKalashnikov\tgoran bregovits||kalashnikov\tGoran Bregović - Kalashnikov\t2026-12-01T00:00:00\t2026-12-01T01:00:00\n",
-        encoding="utf-8",
-    )
-    (curation_dir / "wishlist_stalled.tsv").write_text(
-        "batch_id\tstatus\truns_in_wishlist\ttarget_crate\tartist\ttitle\tnorm_key\twishlist_line\tadded_at\tupdated_at\n"
-        "B0\tSTALLED\t2\tΞένα/08_World - Balkan\tGoran Bregović\tKalashnikov\tgoran bregovits||kalashnikov\tGoran Bregović - Kalashnikov\t2026-12-01T00:00:00\t2026-12-01T01:00:00\n",
-        encoding="utf-8",
-    )
     (audio_root / "wishlist.md").write_text("# Wishlist\n", encoding="utf-8")
 
-    # Mock dj-curate binary that handles export/discover/apply/undo/drain and acquires .drain.lock itself!
+    # Mock dj-curate binary that handles export/discover/apply/undo/drain/queue-* against the test DB
     mock_bin = tmp_path / "mock-dj-curate"
     mock_log = tmp_path / "mock_calls.log"
     mock_bin.write_text(
         f"""#!/usr/bin/env python3
-import fcntl, os, signal, sys, time
+import fcntl, json, os, signal, sqlite3, sys, time
 from pathlib import Path
+
+sys.path.insert(0, {str(APPS_DIR)!r})
+from crates.normalize import track_norm_key
 
 log_file = Path({str(mock_log)!r})
 with open(log_file, "a", encoding="utf-8") as f:
@@ -159,14 +200,70 @@ with open(log_file, "a", encoding="utf-8") as f:
 cmd = sys.argv[1]
 tools_dir = Path({str(tools_dir)!r})
 curation_dir = Path({str(curation_dir)!r})
+db_path = Path({str(db_path)!r})
+
+def _arg_val(flag, default=""):
+    if flag in sys.argv:
+        idx = sys.argv.index(flag)
+        if idx + 1 < len(sys.argv):
+            return sys.argv[idx + 1]
+    return default
 
 if cmd == "apply":
     if "--dry-run" in sys.argv:
-        print("[apply --dry-run] batch=B0: would_prune=1, would_enqueue_backlog=1/1")
+        print("[apply --dry-run] batch=B0: would_prune=1, would_enqueue=1/1")
     else:
         print("[apply] ok")
 elif cmd == "undo":
     print("[undo --dry-run] batch=B0: would_restore=1" if "--dry-run" in sys.argv else "[undo] restored=1")
+elif cmd == "queue-add":
+    art = _arg_val("--artist")
+    tit = _arg_val("--title")
+    tc = _arg_val("--target-crate")
+    force = "--force" in sys.argv
+    nk = track_norm_key(art, tit)
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    matches = [dict(r) for r in conn.execute("SELECT artist, title, crate_rel, quality, status FROM tracks WHERE norm_key=?", (nk,)).fetchall()]
+    if matches and not force:
+        conn.close()
+        print(json.dumps({{"added": False, "duplicate": True, "id": None, "norm_key": nk, "target_crate": tc, "matches": matches}}))
+        sys.exit(0)
+    ts = "2026-12-06T12:00:00"
+    cur = conn.execute(
+        \"\"\"INSERT INTO download_queue(norm_key, artist, title, target_crate, batch_id, source, status, attempts, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'MANUAL', 'ui', 'PENDING', 0, ?, ?)
+           ON CONFLICT(norm_key, batch_id) DO UPDATE SET status='PENDING', target_crate=excluded.target_crate, updated_at=excluded.updated_at\"\"\",
+        (nk, art, tit, tc, ts, ts),
+    )
+    conn.commit()
+    qid = conn.execute("SELECT id FROM download_queue WHERE norm_key=? AND batch_id='MANUAL'", (nk,)).fetchone()[0]
+    conn.close()
+    print(json.dumps({{"added": True, "duplicate": bool(matches), "id": qid, "norm_key": nk, "target_crate": tc, "matches": matches}}))
+elif cmd == "queue-remove":
+    qid = _arg_val("--id")
+    nk = _arg_val("--norm-key")
+    conn = sqlite3.connect(str(db_path))
+    if qid:
+        cur = conn.execute("DELETE FROM download_queue WHERE id=?", (int(qid),))
+    else:
+        cur = conn.execute("DELETE FROM download_queue WHERE norm_key=?", (nk,))
+    conn.commit()
+    deleted = int(cur.rowcount or 0)
+    conn.close()
+    print(json.dumps({{"removed": deleted > 0, "deleted": deleted}}))
+elif cmd == "queue-requeue":
+    batch = _arg_val("--batch")
+    conn = sqlite3.connect(str(db_path))
+    if batch:
+        cur = conn.execute("UPDATE download_queue SET status='PENDING', attempts=0 WHERE status='STALLED' AND batch_id=?", (batch,))
+    else:
+        cur = conn.execute("UPDATE download_queue SET status='PENDING', attempts=0 WHERE status='STALLED'")
+    conn.commit()
+    req = int(cur.rowcount or 0)
+    rem = int(conn.execute("SELECT count(*) FROM download_queue WHERE status='STALLED'").fetchone()[0])
+    conn.close()
+    print(json.dumps({{"requeued": req, "remaining_stalled": rem}}))
 elif cmd == "export":
     b = sys.argv[sys.argv.index("--batch") + 1]
     bdir = curation_dir / b
@@ -224,7 +321,15 @@ elif cmd == "drain":
         "available": True, "brake_threshold": 72, "brake_tripped": False,
         "pools": [{"name": "tank", "capacity_pct": 57, "health": "ONLINE", "level": "ok", "size_h": "928G", "alloc_h": "530G", "free_h": "398G"}],
     })
-    monkeypatch.setattr("crates.services.system.subprocess.run", lambda *a, **kw: mock.MagicMock(returncode=1, stdout=""))
+    _real_subprocess_run = subprocess.run
+    monkeypatch.setattr(
+        "crates.services.system.subprocess.run",
+        lambda cmd, *a, **kw: (
+            mock.MagicMock(returncode=1, stdout="")
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] in {"systemctl", "zpool"}
+            else _real_subprocess_run(cmd, *a, **kw)
+        ),
+    )
     monkeypatch.setattr("crates.services.system.requests.get", mock.MagicMock(side_effect=RuntimeError("offline")))
 
     app = create_app(settings)
@@ -270,22 +375,22 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
     from crates.services.curation import validate_batch_crates
 
     c: TestClient = env_fixture["client"]
+    mock_log: Path = env_fixture["mock_log"]
     h = {"Origin": "https://crates.kampisellis.com"}
 
     crates_data = c.get("/api/crates").json()["crates"]
-    assert len(crates_data) == 41
+    assert len(crates_data) == 20
     music_crates = [x for x in crates_data if x["crate_rel"] != "_Προς_Έλεγχο"]
     staging_crates = [x for x in crates_data if x["crate_rel"] == "_Προς_Έλεγχο"]
-    assert len(music_crates) == 40
+    assert len(music_crates) == 19
     assert all(not x["locked"] for x in music_crates)
     assert len(staging_crates) == 1 and staging_crates[0]["locked"] is True
 
-    # Previously locked Tier C crates are now allowed for manual batch curation
     res_c = validate_batch_crates(
         env_fixture["settings"],
-        ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"],
+        ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap"],
     )
-    assert res_c == ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"]
+    assert res_c == ["Ελληνικά/07_Ελληνικό Hip-Hop & Rap"]
 
     # _Προς_Έλεγχο staging crate must still be rejected
     r_stg = c.post("/api/batches/create", headers=h, json={"crates": ["_Προς_Έλεγχο"]})
@@ -299,13 +404,33 @@ def test_02_crates_unlocked_and_batch_bounds(env_fixture):
     r_16 = c.post("/api/batches/create", headers=h, json={"crates": sixteen})
     assert r_16.status_code == 400
 
+    # include_lb defaults to False (authority-only); opt-in passes --include-lb
+    for bid, inc_lb in [("B_DEF", False), ("B_LB", True)]:
+        rb = c.post(
+            "/api/batches/create",
+            headers=h,
+            json={"crates": ["Ξένα/08_World - Balkan"], "batch_id": bid, "offline": True, "include_lb": inc_lb},
+        )
+        assert rb.status_code == 200
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if not c.get("/api/jobs").json()["pipeline_running"]:
+                break
+            time.sleep(0.05)
+
+    calls = mock_log.read_text(encoding="utf-8").splitlines()
+    disc_def = [ln for ln in calls if ln.startswith("discover ") and "--batch B_DEF" in ln][0]
+    disc_lb = [ln for ln in calls if ln.startswith("discover ") and "--batch B_LB" in ln][0]
+    assert "--include-lb" not in disc_def
+    assert "--include-lb" in disc_lb
+
 
 def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     settings: Settings = env_fixture["settings"]
     bdir = settings.curation_dir / "B_PROP"
     bdir.mkdir(parents=True)
     cr_en = "Ξένα/08_World - Balkan"
-    cr_gr = "Ελληνικά/01_Έντεχνο/01_Μπαλάντες & Βαλς-Ταγκό"
+    cr_gr = "Ελληνικά/01_Έντεχνο"
 
     inv_rows = [
         # CoreDJ protected even with noise title
@@ -345,13 +470,12 @@ def test_03_deterministic_prune_proposals_and_greek_safeguard(env_fixture):
     fake_pop = {
         "lb_tracks": {f"track {i}": (100000 - i * 5000 if i < 5 else 3000) for i in range(10)},
         "top1_lb": 100000,
-        "lfm_tracks": {},
-        "top1_lfm": 0,
-        "lfm_artist_names": ["Bloat Band"],
+        "dz_tracks": {},
+        "top1_dz": 0,
     }
-    empty_pop = {"lb_tracks": {}, "top1_lb": 0, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": []}
+    empty_pop = {"lb_tracks": {}, "top1_lb": 0, "dz_tracks": {}, "top1_dz": 0}
 
-    def _mock_pop(artist, sess, cache, lfm_key):
+    def _mock_pop(artist, sess, cache):
         return fake_pop if artist == "Bloat Band" else empty_pop
 
     with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", side_effect=_mock_pop):
@@ -480,11 +604,26 @@ def test_06_execute_prune_only_and_wishlist_dedup_and_requeue(env_fixture):
     assert dd["duplicate"] is True
     assert dd["matches"][0]["source"] == "library"
 
-    # Requeue stalled resets STALLED -> PENDING and clears wishlist_stalled.tsv
+    # Requeue stalled resets STALLED -> PENDING in download_queue
     rq = c.post("/api/stalled/requeue", headers=h, json={})
     assert rq.status_code == 200
     assert rq.json()["requeued"] == 1
     assert rq.json()["remaining_stalled"] == 0
+
+    # Queue add & remove by id
+    qa = c.post(
+        "/api/wishlist/add",
+        headers=h,
+        json={"artist": "Bonobo", "title": "Cirrus", "target_crate": "Ξένα/07_Electronic - Club/03_Downtempo & Trip-Hop"},
+    )
+    assert qa.status_code == 200
+    assert qa.json()["added"] is True
+    qid = qa.json()["id"]
+    assert qid is not None
+
+    qr = c.post("/api/wishlist/remove", headers=h, json={"id": qid})
+    assert qr.status_code == 200
+    assert qr.json()["removed"] is True
 
 
 def test_07_hard_rules_safe_defaults_and_cross_crate_winner(env_fixture):
@@ -558,21 +697,20 @@ def test_07_hard_rules_safe_defaults_and_cross_crate_winner(env_fixture):
     assert all(out[str(200 + i)]["decision"] == "KEEP" for i in range(12))
 
 
-def test_08_safe_default_rel_pop_confidence_gate_and_track_info(env_fixture):
+def test_08_safe_default_rel_pop_confidence_gate_and_deezer_signal(env_fixture):
     settings: Settings = env_fixture["settings"]
     from crates.services.tsv_io import read_tsv, write_tsv
 
-    cr_en = "Ξένα/04_Jazz - Blues - Lounge"  # Tier A, non-mega (thresh 10, top_k 5, ceiling 15)
-    cr_gr_b = "Ελληνικά/02_Λαϊκό/01_Ζεϊμπέκικα"  # Tier B Greek (gate 60%, prune < 5%)
+    cr_en = "Ξένα/04_Jazz - Blues - Lounge"
+    cr_gr_b = "Ελληνικά/02_Λαϊκό"
 
-    def pop(lb=None, top1_lb=0, lfm=None, top1_lfm=0):
+    def pop(lb=None, top1_lb=0, dz=None, top1_dz=0):
         return {
             "lb_tracks": lb or {}, "top1_lb": top1_lb,
-            "lfm_tracks": lfm or {}, "top1_lfm": top1_lfm,
-            "lfm_artist_names": ["X"],
+            "dz_tracks": dz or {}, "top1_dz": top1_dz,
         }
 
-    def run(batch, cr, artist, titles, pop_data, track_info=None):
+    def run(batch, cr, artist, titles, pop_data):
         bdir = settings.curation_dir / batch
         bdir.mkdir(parents=True)
         inv = [
@@ -588,43 +726,31 @@ def test_08_safe_default_rel_pop_confidence_gate_and_track_info(env_fixture):
             ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
             inv,
         )
-        track_calls: list[str] = []
-
-        def _info(names, title, sess, cache, key):
-            track_calls.append(title)
-            return (track_info or {}).get(title, (None, False))
-
-        with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", return_value=pop_data), \
-             mock.patch("crates.services.prune_proposals._fetch_lastfm_track_listeners", side_effect=_info), \
-             mock.patch("crates.services.prune_proposals.read_credential_key", return_value="testkey"):
+        with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", return_value=pop_data):
             generate_prune_proposals(settings, batch, [cr], offline=False)
         out = {r["track_id"]: r for r in read_tsv(bdir / f"{batch}_prune.tsv")}
-        return [out[str(i + 1)] for i in range(len(titles))], track_calls
+        return [out[str(i + 1)] for i in range(len(titles))]
 
-    # 1. Only 1/10 matched (10% < 40%, < 5 matches) -> everything KEEP_LOW_DATA
+    # 1. Only 1/10 matched (10% < 40%) -> everything KEEP_LOW_DATA
     titles = [f"Song {i:02d}" for i in range(1, 11)]
-    rows, _ = run("B_G1", cr_en, "Artist One", titles, pop(lb={"song 01": 90000}, top1_lb=100000))
+    rows = run("B_G1", cr_en, "Artist One", titles, pop(lb={"song 01": 90000}, top1_lb=100000))
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
 
-    # 2. Low artist volume (top1_lb=200 < 500, top1_lfm=1000 < 5000) -> KEEP_LOW_DATA
-    rows, _ = run(
+    # 2. Low artist volume (top1_lb=200 < 500, top1_dz=400 < 1000) -> KEEP_LOW_DATA
+    rows = run(
         "B_G2", cr_en, "Artist Two", titles,
         pop(lb={f"song {i:02d}": 200 - i for i in range(1, 11)}, top1_lb=200,
-            lfm={f"song {i:02d}": 1000 - i for i in range(1, 11)}, top1_lfm=1000),
+            dz={f"song {i:02d}": 400 - i for i in range(1, 11)}, top1_dz=400),
     )
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
 
-    # 3. Relative popularity, 8%-15% grey zone stays KEEP, targeted track.getInfo
+    # 3. Relative popularity via Deezer top 100: 8%-15% grey zone stays KEEP, <8% PRUNE, missing -> UNRECOGNIZED_SAFE
     titles12 = [f"Song {i:02d}" for i in range(1, 13)]
-    lfm = {
-        "song 01": 100000, "song 02": 90000, "song 03": 80000, "song 04": 70000, "song 05": 60000,
-        "song 06": 20000, "song 07": 20000, "song 08": 10000, "song 09": 3000, "song 10": 3000,
+    dz = {
+        "song 01": 900000, "song 02": 800000, "song 03": 700000, "song 04": 600000, "song 05": 500000,
+        "song 06": 200000, "song 07": 180000, "song 08": 90000, "song 09": 30000, "song 10": 25000,
     }
-    rows, calls = run(
-        "B_G3", cr_en, "Artist Three", titles12, pop(lfm=lfm, top1_lfm=100000),
-        track_info={"Song 11": (None, True), "Song 12": (2000, True)},
-    )
-    assert sorted(calls) == ["Song 11", "Song 12"]  # only the unmatched ones are looked up
+    rows = run("B_G3", cr_en, "Artist Three", titles12, pop(dz=dz, top1_dz=900000))
     for r in rows[:5]:
         assert r["decision"] == "KEEP" and r["reason"].startswith("KEEP_TOP")
     for r in rows[5:7]:
@@ -633,21 +759,21 @@ def test_08_safe_default_rel_pop_confidence_gate_and_track_info(env_fixture):
     for r in rows[8:10]:
         assert r["decision"] == "PRUNE" and r["reason"].startswith("DISCOG_FILLER")
     assert rows[10]["decision"] == "KEEP" and rows[10]["reason"] == "UNRECOGNIZED_SAFE"
-    assert rows[11]["decision"] == "PRUNE" and rows[11]["reason"].startswith("DISCOG_FILLER (2.0%")
+    assert rows[11]["decision"] == "KEEP" and rows[11]["reason"] == "UNRECOGNIZED_SAFE"
 
-    # 4a. Greek Tier B: 5/10 matched (50% < 60%) -> KEEP_LOW_DATA
+    # 4a. Greek crate: 5/10 matched (50% < 60%) -> KEEP_LOW_DATA
     gr_titles = [f"Τραγούδι {i:02d}" for i in range(1, 11)]
     from crates.normalize import phonetic_key
     gk = [phonetic_key(t) for t in gr_titles]
     lb5 = {gk[i]: 100000 - i * 1000 for i in range(5)}
-    rows, _ = run("B_G4A", cr_gr_b, "Ελληνας Α", gr_titles, pop(lb=lb5, top1_lb=100000))
+    rows = run("B_G4A", cr_gr_b, "Ελληνας Α", gr_titles, pop(lb=lb5, top1_lb=100000))
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
 
-    # 4b. Greek Tier B: 7/10 matched (70%): 6% stays KEEP (>= 5%), 3% is PRUNE
+    # 4b. Greek crate: 7/10 matched (70%): 6% stays KEEP (>= 5%), 3% is PRUNE
     lb7 = {gk[i]: 100000 - i * 10000 for i in range(5)}
     lb7[gk[5]] = 6000
     lb7[gk[6]] = 3000
-    rows, _ = run("B_G4B", cr_gr_b, "Ελληνας Β", gr_titles, pop(lb=lb7, top1_lb=100000))
+    rows = run("B_G4B", cr_gr_b, "Ελληνας Β", gr_titles, pop(lb=lb7, top1_lb=100000))
     assert rows[5]["decision"] == "KEEP" and rows[5]["reason"].startswith("KEEP_SAFE")
     assert rows[6]["decision"] == "PRUNE" and rows[6]["reason"].startswith("DISCOG_FILLER")
     assert all(r["decision"] == "KEEP" and r["reason"] == "UNRECOGNIZED_SAFE" for r in rows[7:])
@@ -739,39 +865,44 @@ def test_09_pinned_tracks_toggle_protection_and_persistence(env_fixture):
     assert ru.status_code == 200 and ru.json()["pinned"] is False and ru.json()["pinned_count"] == 1
 
 
-def test_10_lastfm_circuit_breaker_and_no_mb_cache_poisoning(env_fixture):
+def test_10_deezer_strict_match_listenbrainz_and_api_cache(env_fixture):
     settings: Settings = env_fixture["settings"]
-    from crates.normalize import phonetic_key
-    from crates.services.tsv_io import write_tsv
+    from crates.normalize import loose_key, phonetic_key
+    from crates.services.api_cache import ApiCache
+    from crates.services.tsv_io import read_tsv, write_tsv
 
-    cr = "Ξένα/01_Rock & Classic Rock"
-    bdir = settings.curation_dir / "B_CB"
+    cr_rock = "Ξένα/01_Rock & Classic Rock"
+    cr_gr = "Ελληνικά/01_Έντεχνο"
+    bdir = settings.curation_dir / "B_DZ"
     bdir.mkdir(parents=True)
 
     inv_rows = []
-    for art_idx, art in enumerate(["Alpha Band", "Beta Band"], start=1):
-        for i in range(15):
-            inv_rows.append({
-                "track_id": str(art_idx * 100 + i),
-                "crate_rel": cr,
-                "tier": "Catalog",
-                "quality": "MP3",
-                "duration_sec": "210.0",
-                "artist": art,
-                "title": f"Song {i:02d}",
-                "source": "s",
-                "artist_crate_cnt": "15",
-                "flags": "",
-            })
+    # 15 tracks for Beta Band (Rock) + 10 tracks for Greek artist (Σωκράτης Μάλαμας -> Deezer strict pick)
+    for i in range(15):
+        inv_rows.append({
+            "track_id": str(100 + i), "crate_rel": cr_rock, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Beta Band", "title": f"Song {i:02d}",
+            "source": "s", "artist_crate_cnt": "15", "flags": "",
+        })
+    for i in range(15):
+        inv_rows.append({
+            "track_id": str(200 + i), "crate_rel": cr_rock, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "210.0", "artist": "Alpha Band", "title": f"Alpha {i:02d}",
+            "source": "s", "artist_crate_cnt": "15", "flags": "",
+        })
+    for i in range(10):
+        inv_rows.append({
+            "track_id": str(300 + i), "crate_rel": cr_gr, "tier": "Catalog", "quality": "FLAC",
+            "duration_sec": "220.0", "artist": "Σωκράτης Μάλαμας", "title": f"Κομμάτι {i:02d}",
+            "source": "s", "artist_crate_cnt": "10", "flags": "",
+        })
     write_tsv(
-        bdir / "B_CB_inventory.tsv",
+        bdir / "B_DZ_inventory.tsv",
         ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
         inv_rows,
     )
 
-    lfm_calls: list[str] = []
     sleeps: list[float] = []
-    logs: list[str] = []
 
     class FakeResp:
         def __init__(self, status_code: int, payload: object):
@@ -782,13 +913,33 @@ def test_10_lastfm_circuit_breaker_and_no_mb_cache_poisoning(env_fixture):
             return self._payload
 
     def fake_get(self, url, params=None, timeout=12):
+        if "api.deezer.com/search/artist" in url:
+            q = (params or {}).get("q", "")
+            if "Μάλαμας" in q:
+                # Wrong high-fan tribute band + 2 matching variants -> must pick highest nb_fan strict match (777)
+                return FakeResp(200, {
+                    "data": [
+                        {"id": 999, "name": "Sokratis Malamas Tribute", "nb_fan": 999999},
+                        {"id": 555, "name": "Σωκράτης Μάλαμας", "nb_fan": 1200},
+                        {"id": 777, "name": "Sokratis Malamas", "nb_fan": 90000},
+                    ]
+                })
+            return FakeResp(200, {"data": []})
+        if "api.deezer.com/artist/777/top" in url:
+            return FakeResp(200, {
+                "data": [
+                    {"title": f"Κομμάτι {i:02d}", "rank": (900000 - i * 20000 if i < 8 else 20000)}
+                    for i in range(10)
+                ]
+            })
         if "musicbrainz.org" in url:
             q = (params or {}).get("query", "")
             if "Alpha Band" in q:
                 return FakeResp(503, {"error": "busy"})
-            return FakeResp(200, {"artists": [{"id": "mbid-beta", "name": "Beta Band", "aliases": []}]})
-        if "listenbrainz.org" in url:
-            # Return >300 items to verify trim + strong popularity for Beta Band
+            if "Beta Band" in q:
+                return FakeResp(200, {"artists": [{"id": "mbid-beta", "name": "Beta Band", "aliases": []}]})
+            return FakeResp(200, {"artists": []})
+        if "listenbrainz.org" in url and "mbid-beta" in url:
             recs = [
                 {
                     "recording_name": f"Song {i:02d}" if i < 10 else f"Extra {i}",
@@ -800,29 +951,31 @@ def test_10_lastfm_circuit_breaker_and_no_mb_cache_poisoning(env_fixture):
                 for i in range(320)
             ]
             return FakeResp(200, recs)
-        if "audioscrobbler.com" in url:
-            lfm_calls.append((params or {}).get("method", ""))
-            return FakeResp(200, {"error": 33, "message": "Pro Required"})
         return FakeResp(404, {})
 
     with mock.patch("crates.services.prune_proposals.requests.Session.get", fake_get), \
-         mock.patch("crates.services.prune_proposals.time.sleep", side_effect=lambda s: sleeps.append(s)), \
-         mock.patch("crates.services.prune_proposals.read_credential_key", return_value="fake-lfm-key"):
-        generate_prune_proposals(settings, "B_CB", [cr], offline=False, log_cb=logs.append)
+         mock.patch("crates.services.prune_proposals.time.sleep", side_effect=lambda s: sleeps.append(s)):
+        generate_prune_proposals(settings, "B_DZ", [cr_rock, cr_gr], offline=False)
 
-    # Last.fm circuit-breaker: only ONE HTTP call across 2 bloat artists + unmatched track.getInfo
-    assert len(lfm_calls) == 1
-    assert any("Last.fm disabled for this run (API error 33" in ln for ln in logs)
+    assert settings.api_cache_path.is_file()
+    with ApiCache(settings.api_cache_path) as cache:
+        # No MB cache poisoning on HTTP 503 for Alpha Band
+        hit_alpha, _ = cache.get("crates_mb_art", phonetic_key("Alpha Band"))
+        assert hit_alpha is False
+        # Strict Deezer match chose id=777 (highest nb_fan strict match), NOT Tribute 999
+        hit_dz, dz_entry = cache.get("deezer_artist", loose_key("Σωκράτης Μάλαμας"))
+        assert hit_dz is True and dz_entry["id"] == 777
+        hit_top, dz_top = cache.get("deezer_artist_top", "777")
+        assert hit_top is True and len(dz_top) == 10
+        # Beta Band LB cache is trimmed to 300 items with only the 4 essential keys
+        hit_lb, lb_cached = cache.get("lb_artist_top", "mbid-beta")
+        assert hit_lb is True and len(lb_cached) == 300
+        assert set(lb_cached[0].keys()) == {"recording_name", "recording_mbid", "total_user_count", "length"}
 
-    cache = json.loads(settings.discover_cache_path.read_text(encoding="utf-8"))
-    # No MB cache poisoning on HTTP 503 for Alpha Band
-    assert f"crates_mb_art|{phonetic_key('Alpha Band')}" not in cache
-    # Beta Band LB cache is trimmed to 300 items with only the 4 essential keys
-    lb_cached = cache[f"lb_artist_top|mbid-beta"]
-    assert len(lb_cached) == 300
-    assert set(lb_cached[0].keys()) == {"recording_name", "recording_mbid", "total_user_count", "length"}
-    # No Last.fm error or -1 miss entries written to cache
-    assert not any("lfm" in k.lower() for k in cache)
+    out = {r["track_id"]: r for r in read_tsv(bdir / "B_DZ_prune.tsv")}
+    # Greek artist via Deezer: top 5 kept, low rank (<5% of 900k = <45k) pruned
+    assert out["300"]["decision"] == "KEEP" and out["300"]["reason"].startswith("KEEP_TOP")
+    assert out["308"]["decision"] == "PRUNE" and out["308"]["reason"].startswith("DISCOG_FILLER")
 
 
 def test_11_all_greek_threshold_strict_gate_and_pinned_beats_cross_dup(env_fixture):
@@ -831,7 +984,7 @@ def test_11_all_greek_threshold_strict_gate_and_pinned_beats_cross_dup(env_fixtu
     from crates.services.curation import toggle_pinned_track
     from crates.services.tsv_io import read_tsv, write_tsv
 
-    cr_gr_hh = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap/02_Boom Bap"
+    cr_gr_hh = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap"
     cr_en = "Ξένα/01_Rock & Classic Rock"
     cr_pop = "Ξένα/02_Pop & 80s-90s Classics"
     bdir = settings.curation_dir / "B_RULES"
@@ -880,14 +1033,14 @@ def test_11_all_greek_threshold_strict_gate_and_pinned_beats_cross_dup(env_fixtu
             gk[0]: 100000, gk[1]: 90000, gk[2]: 80000, gk[3]: 70000, gk[4]: 60000,
             gk[5]: 6000,  # 6% >= 5% Greek threshold -> KEEP_SAFE
         },
-        "top1_lb": 100000, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": ["Έλληνας MC"],
+        "top1_lb": 100000, "dz_tracks": {}, "top1_dz": 0,
     }
     sparse_pop = {
         "lb_tracks": {f"cut {i:02d}": 100000 - i * 1000 for i in range(5)},
-        "top1_lb": 100000, "lfm_tracks": {}, "top1_lfm": 0, "lfm_artist_names": ["Sparse Foreign"],
+        "top1_lb": 100000, "dz_tracks": {}, "top1_dz": 0,
     }
 
-    def _mock_pop(artist, sess, cache, lfm_key):
+    def _mock_pop(artist, sess, cache):
         return gr_pop if artist == "Έλληνας MC" else sparse_pop
 
     with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", side_effect=_mock_pop):
@@ -937,22 +1090,23 @@ def test_13_curation_add_target_crate_dropdown_and_update(env_fixture):
 
     bdir = settings.curation_dir / "B_ENT"
     bdir.mkdir(parents=True)
-    tc0 = "Ελληνικά/01_Έντεχνο/01_Μπαλάντες & Βαλς-Ταγκό"
-    tc_new = "Ελληνικά/01_Έντεχνο/03_Ζεϊμπέκικα & Χασάπικα"
+    tc0 = "Ελληνικά/01_Έντεχνο"
+    tc_new = "Ελληνικά/02_Λαϊκό"
     (bdir / "B_ENT_prune.tsv").write_text(
         "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n",
         encoding="utf-8",
     )
     (bdir / "B_ENT_add.tsv").write_text(
         "decision\tverify\troute_check\ttarget_crate\tartist\ttitle\tmb_album_year\tmb_recording_id\tsources\tscore\twishlist_line\twhy\n"
-        f"ADD\tAUTHORITY_VERIFIED\tOK\t{tc0}\tΣωκράτης Μάλαμας\tΠεχλιβάνης\tΛαβύρινθος (2000)\t\tauthority:seed\t80.0\tΣωκράτης Μάλαμας - Πεχλιβάνης [Μπαλάντες & Βαλς-Ταγκό | Μπαλάντες & Βαλς-Ταγκό]\tgenre=Έντεχνο\n",
+        f"ADD\tAUTHORITY_VERIFIED\tOK\t{tc0}\tΣωκράτης Μάλαμας\tΠεχλιβάνης\tΛαβύρινθος (2000)\t\tauthority:seed\t80.0\tΣωκράτης Μάλαμας - Πεχλιβάνης [Έντεχνο | Έντεχνο]\tscore=80.0\n",
         encoding="utf-8",
     )
 
     page = c.get("/curation?batch=B_ENT&sub=add")
     assert page.status_code == 200
     assert 'class="select add-crate-select"' in page.text
-    assert tc_new.replace("&", "&amp;") in page.text
+    assert tc_new in page.text
+    assert "Ξένα/01_Rock &amp; Classic Rock" in page.text
     assert "Επιβεβαιωμένο" in page.text
 
     # Update target_crate via API -> updates target_crate AND rebuilds wishlist_line
@@ -966,7 +1120,7 @@ def test_13_curation_add_target_crate_dropdown_and_update(env_fixture):
 
     rows = read_tsv(bdir / "B_ENT_add.tsv")
     assert rows[0]["target_crate"] == tc_new
-    assert rows[0]["wishlist_line"] == "Σωκράτης Μάλαμας - Πεχλιβάνης [Ζεϊμπέκικα & Χασάπικα | Ζεϊμπέκικα & Χασάπικα]"
+    assert rows[0]["wishlist_line"] == "Σωκράτης Μάλαμας - Πεχλιβάνης [Λαϊκό | Λαϊκό]"
     assert rows[0]["route_check"] == "OK"
 
     # Excluded _Προς_Έλεγχο target_crate is rejected

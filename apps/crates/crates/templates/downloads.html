@@ -180,7 +180,7 @@
     </div>
     <div class="table-wrap" style="max-height:380px;overflow:auto">
       <table>
-        <thead><tr><th>Batch</th><th>Κατάσταση</th><th class="num">Προσπάθειες</th><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Φάκελος</th><th class="num">Ενημέρωση</th></tr></thead>
+        <thead><tr><th>Batch</th><th>Κατάσταση</th><th class="num">Προσπάθειες</th><th>Καλλιτέχνης</th><th>Τίτλος</th><th>Φάκελος</th><th class="num">Ενημέρωση</th><th class="num"></th></tr></thead>
         <tbody>
           {% for b in data.backlog %}
             {% set bst = v.format_backlog_status(b.status) %}
@@ -197,9 +197,14 @@
               <td>{{ b.title }}</td>
               <td class="muted" title="{{ b.target_crate }}">{{ v.short_crate_name(b.target_crate) }}</td>
               <td class="num muted" title="{{ b.updated_at }}">{{ v.format_short_datetime(b.updated_at) }}</td>
+              <td class="num">
+                {% if b.id and b.status in ['PENDING', 'STALLED'] %}
+                  <button type="button" class="btn btn-sm btn-ghost queue-remove-btn" data-id="{{ b.id }}" data-norm-key="{{ b.norm_key }}">Αφαίρεση</button>
+                {% endif %}
+              </td>
             </tr>
           {% else %}
-            <tr><td colspan="7" class="muted">Κανένα κομμάτι για τα επιλεγμένα φίλτρα.</td></tr>
+            <tr><td colspan="8" class="muted">Κανένα κομμάτι για τα επιλεγμένα φίλτρα.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -416,12 +421,12 @@
               method: "POST",
               body: JSON.stringify({ artist, title, target_crate, force: true }),
             });
-            toast("Προστέθηκε στο wishlist.md.");
+            toast("Προστέθηκε στην ενιαία ουρά λήψεων.");
             window.location.reload();
           },
         });
       } else {
-        toast(`Προστέθηκε: ${res.line}`);
+        toast(`Προστέθηκε στην ουρά λήψεων: ${res.line}`);
         window.location.reload();
       }
     } catch (err) {
@@ -436,6 +441,17 @@
         body: JSON.stringify({ raw_line: btn.dataset.line }),
       });
       toast("Αφαιρέθηκε από το wishlist.md.");
+      window.location.reload();
+    };
+  });
+
+  document.querySelectorAll(".queue-remove-btn").forEach(btn => {
+    btn.onclick = async () => {
+      await api("/api/wishlist/remove", {
+        method: "POST",
+        body: JSON.stringify({ id: Number(btn.dataset.id), norm_key: btn.dataset.normKey || "" }),
+      });
+      toast("Αφαιρέθηκε από την ουρά λήψεων.");
       window.location.reload();
     };
   });

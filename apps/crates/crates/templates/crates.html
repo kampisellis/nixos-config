@@ -124,6 +124,10 @@
       <span>Top</span>
       <input id="new-batch-top" class="input" type="number" min="20" max="250" value="100" style="width:66px">
     </label>
+    <label class="row-flex" style="font-size:12.5px;color:var(--text-2);cursor:pointer" title="Συμπερίληψη ListenBrainz & Wikipedia εκτός από authority_seeds.json">
+      <input id="new-batch-include-lb" type="checkbox">
+      <span>+ ListenBrainz</span>
+    </label>
     <button id="create-batch-btn" type="button" class="btn btn-primary">Δημιουργία Προτάσεων (Batch) &rarr;</button>
     <button id="clear-batch-sel-btn" type="button" class="btn btn-sm btn-ghost">Καθαρισμός</button>
   </div>
@@ -241,6 +245,7 @@
     const selected = checks.filter(ch => ch.checked).map(ch => ch.value);
     const batchId = document.getElementById("new-batch-id").value.trim();
     const topN = parseInt(document.getElementById("new-batch-top").value || "100", 10);
+    const includeLb = Boolean(document.getElementById("new-batch-include-lb")?.checked);
     if (selected.length < 1 || selected.length > MAX_CRATES) {
       toast(`Επίλεξε από 1 έως ${MAX_CRATES} φακέλους.`, true);
       return;
@@ -254,7 +259,7 @@
         try {
           const res = await api("/api/batches/create", {
             method: "POST",
-            body: JSON.stringify({ crates: selected, batch_id: batchId, top_n: topN }),
+            body: JSON.stringify({ crates: selected, batch_id: batchId, top_n: topN, include_lb: includeLb }),
           });
           toast(`Ξεκίνησε η δημιουργία του ${res.job.batch_id}. Θα ανοίξει αυτόματα στο Curation μόλις ολοκληρωθεί.`);
           pollJobsUntilIdle((st) => {

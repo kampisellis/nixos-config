@@ -117,14 +117,6 @@ class JobManager:
         )
         if slskd_key:
             env["SLSKD_API_KEY"] = slskd_key
-        lastfm_key = read_credential_key(
-            "lastfm_env",
-            "LASTFM_API_KEY",
-            self.settings.credentials_dir,
-            "/var/lib/secrets/lastfm.env",
-        )
-        if lastfm_key:
-            env["LASTFM_API_KEY"] = lastfm_key
         return env
 
     def _is_sync_active(self) -> bool:
@@ -279,6 +271,7 @@ class JobManager:
         batch_id: str = "",
         top_n: int = 120,
         offline: bool = False,
+        include_lb: bool = False,
     ) -> dict:
         """Run export -> prune proposals -> discover (+ verify-add) in background under .pipeline.lock."""
         clean_crates = validate_batch_crates(self.settings, crates)
@@ -332,6 +325,8 @@ class JobManager:
                 ]
                 if offline:
                     disc_cmd.append("--offline")
+                if include_lb:
+                    disc_cmd.append("--include-lb")
                 rc2 = self._run_cli_streaming(disc_cmd, job)
                 if rc2 != 0:
                     raise RuntimeError(f"dj-curate discover απέτυχε (exit {rc2})")

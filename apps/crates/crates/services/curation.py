@@ -315,16 +315,20 @@ def get_batch_detail(settings: Settings, batch_id: str) -> dict | None:
     undo = _read_undo_info(settings, bid)
     crates = _infer_batch_crates(bdir, bid, prune_rows, add_rows, meta)
 
-    subfolders_by_scope: dict[str, list[str]] = defaultdict(list)
-    for c in load_crates_schema(settings):
-        cr_opt = c.get("crate_rel", "")
-        if cr_opt and cr_opt not in EXCLUDED_CURATION_CRATES:
-            subfolders_by_scope[discover_scope_key(cr_opt)].append(cr_opt)
+    all_music_crates = [
+        c["crate_rel"]
+        for c in load_crates_schema(settings)
+        if c.get("crate_rel") and c["crate_rel"] not in EXCLUDED_CURATION_CRATES
+    ]
     for r in add_rows:
         tc = (r.get("target_crate") or "").strip()
-        opts = list(subfolders_by_scope.get(discover_scope_key(tc), []))
+        is_gr = tc.startswith("Ελληνικά/")
+        opts = sorted(
+            all_music_crates,
+            key=lambda c: (0 if (c.startswith("Ελληνικά/") == is_gr) else 1, c),
+        )
         if tc and tc not in opts:
-            opts.append(tc)
+            opts.insert(0, tc)
         r["crate_options"] = opts
 
     return {
@@ -358,7 +362,6 @@ def update_prune_decisions(
     settings: Settings,
     batch_id: str,
     updates: list[dict],
-    allow_coredj_single: bool = False,
 ) -> dict:
     """Atomically toggle KEEP / PRUNE decisions in <batch>_prune.tsv."""
     bid = validate_batch_id(batch_id)

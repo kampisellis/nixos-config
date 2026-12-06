@@ -24,7 +24,6 @@ router = APIRouter()
 
 class PruneDecisionsBody(BaseModel):
     updates: list[dict]
-    allow_coredj_single: bool = False
 
 
 class PruneArtistBody(BaseModel):
@@ -107,7 +106,6 @@ def update_prune_api(request: Request, batch_id: str, body: PruneDecisionsBody):
             request.app.state.settings,
             batch_id,
             body.updates,
-            allow_coredj_single=body.allow_coredj_single,
         )
         return {"ok": True, **res}
     except ValueError as exc:
