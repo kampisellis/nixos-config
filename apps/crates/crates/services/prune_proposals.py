@@ -223,6 +223,8 @@ def _load_pinned_titles(settings: Settings) -> set[str]:
     out: set[str] = set()
     if isinstance(raw, dict):
         for k, v in raw.items():
+            if k == "pinned_artists":
+                continue
             if isinstance(v, dict) and v.get("artist") and v.get("title"):
                 out.add(track_norm_key(str(v["artist"]), str(v["title"])))
             elif isinstance(k, str) and "||" in k:
@@ -236,60 +238,191 @@ def _load_pinned_titles(settings: Settings) -> set[str]:
     return out
 
 
+def _load_pinned_artists(settings: Settings) -> set[str]:
+    """Return set of phonetic_key(artist) from 'pinned_artists' in _tools/curation/pinned.json."""
+    path = settings.pinned_path
+    if not path.is_file():
+        return set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    if not isinstance(raw, dict):
+        return set()
+    items = raw.get("pinned_artists")
+    if not isinstance(items, list):
+        return set()
+    return {phonetic_key(str(a)) for a in items if phonetic_key(str(a or ""))}
+
+
 def _empty_popularity() -> dict:
     return {
         "lb_tracks": {},
         "top1_lb": 0,
         "dz_tracks": {},
+        "dz_pos": {},
         "top1_dz": 0,
     }
 
 
+_LEAD_ARTICLE_RE = re.compile(r"^(?:τα|οι|το|ο|η|the)\s+", re.IGNORECASE)
+_AMP_RE = re.compile(r"\s*&\s*")
+
+
+def _normalize_artist_for_deezer(s: str) -> str:
+    txt = re.sub(r"\s+", " ", (s or "").strip())
+    txt = _LEAD_ARTICLE_RE.sub("", txt).strip()
+    txt = _AMP_RE.sub(" and ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _deezer_variant_key(s: str) -> str:
+    """Phonetic key with common Greek/English artist transliteration variants canonicalized."""
+    norm = _normalize_artist_for_deezer(s)
+    pk = phonetic_key(greek_to_greeklish(norm) if has_greek(norm) else norm)
+    if not pk:
+        return ""
+    toks = pk.split()
+    mapped: list[str] = []
+    for tok in toks:
+        if tok in {"giorgos", "yiorgos", "yorgos", "george", "georges", "georgios"}:
+            mapped.append("giorgos")
+        elif tok in {"gianis", "giannis", "yianis", "yiannis", "yanis", "yannis", "ioanis", "ioannis"}:
+            mapped.append("gianis")
+        else:
+            t = re.sub(r"^(?:hadj|hatz|chatz|xatz|hadz|haci)", "hatz", tok)
+            t = re.sub(r"^nt", "d", t)
+            mapped.append(t)
+    return " ".join(mapped)
+
+
 def _artist_matches(want: str, got: str) -> bool:
-    """Strict script-insensitive exact artist equality (prevents homonym/remix pollution)."""
+    """Strict script-insensitive artist equality (with article, &/and, and Greek variant handling)."""
     if not want or not got:
         return False
-    pk_gl = phonetic_key(greek_to_greeklish(want)) if has_greek(want) else ""
-    pk_got = phonetic_key(got)
+    w_norm = _normalize_artist_for_deezer(want)
+    g_norm = _normalize_artist_for_deezer(got)
+    if not w_norm or not g_norm:
+        return False
+    vk_w = _deezer_variant_key(w_norm)
+    vk_g = _deezer_variant_key(g_norm)
+    if vk_w and vk_w == vk_g:
+        return True
+    pk_gl = phonetic_key(greek_to_greeklish(w_norm)) if has_greek(w_norm) else ""
+    pk_got = phonetic_key(g_norm)
     return (
-        (loose_key(want) != "" and loose_key(want) == loose_key(got))
-        or (slsk_greek_phonetic_key(want) != "" and slsk_greek_phonetic_key(want) == slsk_greek_phonetic_key(got))
-        or (phonetic_key(want) != "" and phonetic_key(want) == pk_got)
+        (loose_key(w_norm) != "" and loose_key(w_norm) == loose_key(g_norm))
+        or (slsk_greek_phonetic_key(w_norm) != "" and slsk_greek_phonetic_key(w_norm) == slsk_greek_phonetic_key(g_norm))
+        or (phonetic_key(w_norm) != "" and phonetic_key(w_norm) == pk_got)
         or (pk_gl != "" and pk_gl == pk_got)
     )
+
+
+def _deezer_search_queries(artist: str) -> list[str]:
+    """Generate clean, deduplicated search queries for Deezer /search/artist."""
+    raw = re.sub(r"\s+", " ", (artist or "").strip())
+    norm = _normalize_artist_for_deezer(raw)
+    candidates: list[str] = []
+    for q in (norm, raw):
+        if q and q.casefold() not in {c.casefold() for c in candidates}:
+            candidates.append(q)
+    if has_greek(norm):
+        gl = re.sub(r"\s+", " ", greek_to_greeklish(norm)).strip()
+        if gl and gl.casefold() not in {c.casefold() for c in candidates}:
+            candidates.append(gl)
+        # Common English-spelling variants on Deezer (e.g. George Dalaras, Manos Hadjidakis, Yiannis Kotsiras)
+        alt = gl
+        alt = re.sub(r"\bgiorgos\b", "george", alt)
+        alt = re.sub(r"\bgiannis\b", "yiannis", alt)
+        alt = re.sub(r"\bhatz", "hadj", alt)
+        alt = re.sub(r"\bnt", "d", alt)
+        alt = re.sub(r"\s+", " ", alt).strip()
+        if alt and alt.casefold() not in {c.casefold() for c in candidates}:
+            candidates.append(alt)
+    return candidates
+
+
+def _fetch_deezer_top_rows(
+    dz_id: int,
+    sess: requests.Session,
+    cache: ApiCache | None,
+) -> list[dict] | None:
+    if dz_id <= 0:
+        return None
+    if cache is not None:
+        hit, cached_top = cache.get("deezer_artist_top", str(dz_id))
+        if hit and isinstance(cached_top, list):
+            return cached_top
+    time.sleep(0.25)
+    try:
+        rt = sess.get(
+            f"https://api.deezer.com/artist/{dz_id}/top",
+            params={"limit": "100"},
+            timeout=12,
+        )
+        if rt.status_code == 200:
+            payload = rt.json() or {}
+            raw_top = payload.get("data")
+            if isinstance(raw_top, list):
+                top_rows = [
+                    {
+                        "title": str(t.get("title") or ""),
+                        "rank": int(t.get("rank") or 0),
+                        "album": str((t.get("album") or {}).get("title") or ""),
+                    }
+                    for t in raw_top[:100]
+                    if isinstance(t, dict) and str(t.get("title") or "").strip()
+                ]
+                if cache is not None:
+                    cache.set("deezer_artist_top", str(dz_id), top_rows, ok=bool(top_rows))
+                return top_rows
+    except Exception:
+        pass
+    return None
 
 
 def _fetch_deezer_artist_top(
     artist: str,
     sess: requests.Session | None,
     cache: ApiCache | None,
-) -> tuple[dict[str, int], int]:
-    """Resolve artist on Deezer (/search/artist) and fetch /artist/{id}/top?limit=100."""
+) -> tuple[dict[str, int], int, dict[str, int]]:
+    """Resolve artist on Deezer (/search/artist) and fetch /artist/{id}/top?limit=100.
+
+    Prefers matching candidates with top_len >= 5 so empty/duplicate Greek profiles
+    do not shadow the real artist profile.
+    Returns (dz_tracks_rank_map, top1_dz, dz_pos_map_1based).
+    """
     dz_tracks: dict[str, int] = {}
+    dz_pos: dict[str, int] = {}
     if sess is None or not artist.strip():
-        return dz_tracks, 0
+        return dz_tracks, 0, dz_pos
 
     ak = loose_key(artist) or phonetic_key(artist)
     if not ak:
-        return dz_tracks, 0
+        return dz_tracks, 0, dz_pos
 
     entry = None
+    top_rows: list[dict] | None = None
     if cache is not None:
         hit, cached_val = cache.get("deezer_artist", ak)
         if hit and isinstance(cached_val, dict):
-            entry = cached_val
+            cid = int(cached_val.get("id") or 0)
+            cver = int(cached_val.get("v") or 1)
+            if cid > 0:
+                cached_top_hit, cached_top_val = cache.get("deezer_artist_top", str(cid))
+                if cached_top_hit and isinstance(cached_top_val, list) and (len(cached_top_val) >= 5 or cver >= 2):
+                    entry = cached_val
+                    top_rows = cached_top_val
+                elif not cached_top_hit and cver >= 2:
+                    entry = cached_val
+            elif cver >= 2:
+                entry = cached_val
 
     if entry is None:
-        queries = [artist]
-        if has_greek(artist):
-            gl = greek_to_greeklish(artist).strip()
-            if gl and gl.casefold() != artist.casefold():
-                queries.append(gl)
-        cands: list[dict] = []
+        queries = _deezer_search_queries(artist)
+        cands_by_id: dict[int, dict] = {}
         any_200 = False
-        for idx_q, q_str in enumerate(queries):
-            if idx_q > 0 and max((int(a.get("nb_fan") or 0) for a in cands), default=0) >= 1000:
-                break
+        for q_str in queries:
             time.sleep(0.25)
             try:
                 rs = sess.get(
@@ -300,70 +433,73 @@ def _fetch_deezer_artist_top(
                 if rs.status_code == 200:
                     any_200 = True
                     data = rs.json() or {}
-                    cands.extend(
-                        a for a in (data.get("data") or [])
-                        if isinstance(a, dict) and _artist_matches(artist, str(a.get("name") or ""))
-                    )
+                    for a in (data.get("data") or []):
+                        if not isinstance(a, dict):
+                            continue
+                        aid = int(a.get("id") or 0)
+                        if aid <= 0 or not _artist_matches(artist, str(a.get("name") or "")):
+                            continue
+                        prev = cands_by_id.get(aid)
+                        if prev is None or int(a.get("nb_fan") or 0) > int(prev.get("nb_fan") or 0):
+                            cands_by_id[aid] = a
             except Exception:
                 pass
+
         if any_200:
-            if cands:
-                best = max(cands, key=lambda a: int(a.get("nb_fan") or 0))
+            ranked_cands = sorted(cands_by_id.values(), key=lambda a: int(a.get("nb_fan") or 0), reverse=True)
+            chosen_cand: dict | None = None
+            chosen_top: list[dict] | None = None
+            for cand in ranked_cands[:5]:
+                cid = int(cand.get("id") or 0)
+                rows = _fetch_deezer_top_rows(cid, sess, cache)
+                if rows is not None and len(rows) >= 5:
+                    chosen_cand = cand
+                    chosen_top = rows
+                    break
+                if chosen_cand is None or (rows is not None and len(rows) > len(chosen_top or [])):
+                    chosen_cand = cand
+                    chosen_top = rows
+
+            if chosen_cand is not None:
                 entry = {
-                    "id": int(best.get("id") or 0),
-                    "name": str(best.get("name") or ""),
-                    "nb_fan": int(best.get("nb_fan") or 0),
+                    "id": int(chosen_cand.get("id") or 0),
+                    "name": str(chosen_cand.get("name") or ""),
+                    "nb_fan": int(chosen_cand.get("nb_fan") or 0),
+                    "v": 2,
                 }
+                top_rows = chosen_top
                 if cache is not None:
-                    cache.set("deezer_artist", ak, entry, ok=True)
+                    cache.set("deezer_artist", ak, entry, ok=bool(chosen_top))
             else:
-                entry = {"id": 0, "name": "", "nb_fan": 0}
+                entry = {"id": 0, "name": "", "nb_fan": 0, "v": 2}
+                top_rows = []
                 if cache is not None:
                     cache.set("deezer_artist", ak, entry, ok=False)
 
     dz_id = int((entry or {}).get("id") or 0)
     if dz_id <= 0:
-        return dz_tracks, 0
-
-    top_rows = None
-    if cache is not None:
-        hit, cached_top = cache.get("deezer_artist_top", str(dz_id))
-        if hit and isinstance(cached_top, list):
-            top_rows = cached_top
+        return dz_tracks, 0, dz_pos
 
     if top_rows is None:
-        time.sleep(0.25)
-        try:
-            rt = sess.get(
-                f"https://api.deezer.com/artist/{dz_id}/top",
-                params={"limit": "100"},
-                timeout=12,
-            )
-            if rt.status_code == 200:
-                payload = rt.json() or {}
-                raw_top = payload.get("data")
-                if isinstance(raw_top, list):
-                    top_rows = [
-                        {"title": str(t.get("title") or ""), "rank": int(t.get("rank") or 0)}
-                        for t in raw_top[:100]
-                        if isinstance(t, dict) and str(t.get("title") or "").strip()
-                    ]
-                    if cache is not None:
-                        cache.set("deezer_artist_top", str(dz_id), top_rows, ok=bool(top_rows))
-        except Exception:
-            top_rows = None
+        top_rows = _fetch_deezer_top_rows(dz_id, sess, cache)
 
-    for tr in (top_rows or []):
+    sorted_top = sorted(
+        [tr for tr in (top_rows or []) if isinstance(tr, dict) and str(tr.get("title") or "").strip()],
+        key=lambda tr: -int(tr.get("rank") or 0),
+    )
+    for idx, tr in enumerate(sorted_top, 1):
         tname = str(tr.get("title") or "").strip()
-        if not tname:
-            continue
         rank = int(tr.get("rank") or 0)
         base = _dup_base_title(tname) or tname
         for tk in {phonetic_key(base), loose_key(base)}:
-            if tk and rank > dz_tracks.get(tk, -1):
+            if not tk:
+                continue
+            if rank > dz_tracks.get(tk, -1):
                 dz_tracks[tk] = rank
+            if tk not in dz_pos or idx < dz_pos[tk]:
+                dz_pos[tk] = idx
     top1_dz = max(dz_tracks.values(), default=0)
-    return dz_tracks, top1_dz
+    return dz_tracks, top1_dz, dz_pos
 
 
 def _fetch_artist_popularity(
@@ -373,16 +509,17 @@ def _fetch_artist_popularity(
 ) -> dict:
     """
     Return structured popularity for an artist:
-      dz_tracks/top1_dz  (Deezer top 100 tracks by rank),
-      lb_tracks/top1_lb  (ListenBrainz top 300 recordings, max total_user_count per title).
+      dz_tracks/dz_pos/top1_dz  (Deezer top 100 tracks by rank + 1-based position),
+      lb_tracks/top1_lb         (ListenBrainz top 300 recordings, max total_user_count per title).
     """
     result = _empty_popularity()
     if sess is None or not artist.strip():
         return result
 
     # 1. Deezer artist + top 100 tracks (strong coverage for Greek & international hits)
-    dz_tracks, top1_dz = _fetch_deezer_artist_top(artist, sess, cache)
+    dz_tracks, top1_dz, dz_pos = _fetch_deezer_artist_top(artist, sess, cache)
     result["dz_tracks"] = dz_tracks
+    result["dz_pos"] = dz_pos
     result["top1_dz"] = top1_dz
 
     # 2. MusicBrainz artist MBID -> ListenBrainz top 300 recordings
@@ -518,13 +655,14 @@ def generate_prune_proposals(
 
     auth_nks = _load_authority_titles(settings)
     pinned_nks = _load_pinned_titles(settings)
+    pinned_artist_keys = _load_pinned_artists(settings)
     cache = ApiCache(settings.api_cache_path) if not offline else None
     sess = None
     if not offline:
         sess = requests.Session()
         sess.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
 
-    # Decide bloat pruning per (crate, artist) — relative popularity with Safe Default (KEEP)
+    # Decide bloat pruning per (crate, artist) — LB ratio + Deezer 1-based position (Safe Default: KEEP)
     bloat_prune_ids: dict[str, str] = {}
     bloat_keep_reason: dict[str, str] = {}
     try:
@@ -534,16 +672,22 @@ def generate_prune_proposals(
             thresh = 15 if cr in MEGA_ROCK_CRATES else 10
             if len(rows) < thresh:
                 continue
+            if phonetic_key(artist) in pinned_artist_keys:
+                for r in rows:
+                    tid = str(r.get("track_id"))
+                    if tid not in same_crate_dup_ids:
+                        bloat_keep_reason[tid] = "KEEP_PINNED"
+                continue
             pop = _fetch_artist_popularity(artist, sess, cache) if sess else _empty_popularity()
             if cancel_event is not None and cancel_event.is_set():
                 raise PruneCancelledError("Ακυρώθηκε από τον χρήστη.")
 
             lb_tracks = pop.get("lb_tracks") or {}
-            dz_tracks = pop.get("dz_tracks") or {}
+            dz_pos_map = pop.get("dz_pos") or {}
             top1_lb = int(pop.get("top1_lb") or 0)
             top1_dz = int(pop.get("top1_dz") or 0)
             lb_valid = top1_lb >= 500
-            dz_valid = top1_dz >= 1000
+            dz_valid = top1_dz >= 1000 and bool(dz_pos_map)
             is_greek_crate = cr.startswith("Ελληνικά/")
 
             info: dict[str, dict] = {}
@@ -554,27 +698,25 @@ def generate_prune_proposals(
                 base_title = _dup_base_title(title) or title
                 tk = phonetic_key(base_title)
                 lk = loose_key(base_title)
-                ratios: list[float] = []
+                lb_ratio: float | None = None
+                dz_pos: int | None = None
                 if lb_valid:
                     lb_val = lb_tracks.get(tk) if tk in lb_tracks else lb_tracks.get(lk)
                     if lb_val is not None:
-                        ratios.append(lb_val / top1_lb)
+                        lb_ratio = lb_val / top1_lb
                 if dz_valid:
-                    dz_val = dz_tracks.get(tk) if tk in dz_tracks else dz_tracks.get(lk)
-                    if dz_val is not None:
-                        ratios.append(dz_val / top1_dz)
-                rel_pop = max(ratios) if ratios else None
-                if rel_pop is not None:
+                    pos_val = dz_pos_map.get(tk) if tk in dz_pos_map else dz_pos_map.get(lk)
+                    if pos_val is not None:
+                        dz_pos = int(pos_val)
+                if lb_ratio is not None or dz_pos is not None:
                     matched_cnt += 1
-                info[tid] = {"row": r, "rel_pop": rel_pop}
+                info[tid] = {"row": r, "lb_ratio": lb_ratio, "dz_pos": dz_pos}
 
             gate_ok = (lb_valid or dz_valid) and matched_cnt > 0
             if gate_ok:
                 matched_ratio = matched_cnt / len(rows)
-                if is_greek_crate:
-                    gate_ok = matched_ratio >= 0.60
-                elif matched_ratio < 0.40:
-                    gate_ok = False
+                min_ratio = 0.35 if is_greek_crate else 0.30
+                gate_ok = (matched_cnt >= 8) or (matched_ratio >= min_ratio)
             if not gate_ok:
                 _log(f"[prune-proposals] KEEP_LOW_DATA: {artist} ({len(rows)} tracks in {cr}, matched={matched_cnt})")
                 for r in rows:
@@ -583,9 +725,10 @@ def generate_prune_proposals(
 
             top_k = 8 if cr in MEGA_ROCK_CRATES else 5
             soft_ceiling = 25 if cr in MEGA_ROCK_CRATES else 15
-            prune_thresh = 0.05 if is_greek_crate else 0.08
+            lb_prune_thresh = 0.05 if is_greek_crate else 0.08
+            dz_pos_limit = 30 if cr in MEGA_ROCK_CRATES else 25
 
-            matched_rows: list[tuple[tuple, str, float]] = []
+            matched_rows: list[tuple[tuple, str, float | None, int | None]] = []
             for tid, it in info.items():
                 r = it["row"]
                 if tid in same_crate_dup_ids:
@@ -597,26 +740,46 @@ def generate_prune_proposals(
                 if nk in auth_nks:
                     bloat_keep_reason[tid] = "KEEP_AUTHORITY"
                     continue
-                if it["rel_pop"] is None:
+                lb_r = it["lb_ratio"]
+                dz_p = it["dz_pos"]
+                if lb_r is None and dz_p is None:
                     bloat_keep_reason[tid] = "UNRECOGNIZED_SAFE"
                     continue
                 is_flac = 1 if (r.get("quality") or "").upper() == "FLAC" else 0
-                matched_rows.append(((-it["rel_pop"], -is_flac, (r.get("title") or "").casefold(), int(tid or 0)), tid, it["rel_pop"]))
+                dz_score = max(0.0, 1.0 - (dz_p - 1) / 100.0) if dz_p is not None else -1.0
+                lb_score = lb_r if lb_r is not None else -1.0
+                rank_score = max(dz_score, lb_score)
+                matched_rows.append((
+                    (-rank_score, dz_p if dz_p is not None else 999, -is_flac, (r.get("title") or "").casefold(), int(tid or 0)),
+                    tid,
+                    lb_r,
+                    dz_p,
+                ))
 
             matched_rows.sort(key=lambda x: x[0])
             kept_matched = 0
-            for _rank, tid, rel_pop in matched_rows:
-                pct = round(rel_pop * 100, 1)
+            for _rank, tid, lb_r, dz_p in matched_rows:
+                def _fmt_sig() -> str:
+                    parts: list[str] = []
+                    if dz_p is not None:
+                        parts.append(f"DZ #{dz_p}")
+                    if lb_r is not None:
+                        parts.append(f"LB {round(lb_r * 100, 1)}%")
+                    return ", ".join(parts)
+
                 if kept_matched < top_k:
                     kept_matched += 1
-                    bloat_keep_reason[tid] = f"KEEP_TOP ({pct}%)"
-                elif rel_pop < prune_thresh:
-                    bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1)"
+                    bloat_keep_reason[tid] = f"KEEP_TOP ({_fmt_sig()})"
+                elif lb_r is not None and lb_r < lb_prune_thresh:
+                    bloat_prune_ids[tid] = f"DISCOG_FILLER (LB {round(lb_r * 100, 1)}% of #1)"
+                elif dz_p is not None and dz_p > dz_pos_limit:
+                    bloat_prune_ids[tid] = f"DISCOG_FILLER (Deezer #{dz_p} > {dz_pos_limit})"
                 elif kept_matched < soft_ceiling:
                     kept_matched += 1
-                    bloat_keep_reason[tid] = f"KEEP_POPULAR ({pct}%)" if rel_pop >= 0.15 else f"KEEP_SAFE ({pct}%)"
+                    is_pop = (dz_p is not None and dz_p <= 15) or (lb_r is not None and lb_r >= 0.15)
+                    bloat_keep_reason[tid] = f"KEEP_POPULAR ({_fmt_sig()})" if is_pop else f"KEEP_SAFE ({_fmt_sig()})"
                 else:
-                    bloat_prune_ids[tid] = f"DISCOG_FILLER ({pct}% of #1, >cap {soft_ceiling})"
+                    bloat_prune_ids[tid] = f"DISCOG_FILLER ({_fmt_sig()}, >cap {soft_ceiling})"
     finally:
         if cache is not None:
             cache.close()

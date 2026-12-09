@@ -14,7 +14,9 @@ from ..services.curation import (
     delete_or_archive_batch,
     get_batch_detail,
     list_batches,
+    load_pinned_artists,
     load_pinned_map,
+    toggle_pinned_artist,
     toggle_pinned_track,
     update_add_decisions,
     update_prune_by_artist,
@@ -52,6 +54,12 @@ class PinToggleBody(BaseModel):
     pinned: bool | None = None
     batch_id: str = ""
     track_id: str = ""
+
+
+class PinArtistBody(BaseModel):
+    artist: str
+    pinned: bool | None = None
+    batch_id: str = ""
 
 
 class BulkDecisionsBody(BaseModel):
@@ -258,8 +266,10 @@ def undo_batch_api(request: Request, batch_id: str):
 
 @router.get("/api/pinned")
 def list_pinned_api(request: Request):
-    items = load_pinned_map(request.app.state.settings)
-    return {"ok": True, "count": len(items), "items": items}
+    settings = request.app.state.settings
+    items = load_pinned_map(settings)
+    artists = load_pinned_artists(settings)
+    return {"ok": True, "count": len(items), "items": items, "pinned_artists": artists}
 
 
 @router.post("/api/pinned/toggle")
@@ -274,5 +284,21 @@ def toggle_pinned_api(request: Request, body: PinToggleBody):
             track_id=body.track_id,
         )
         return {"ok": True, **res}
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.post("/api/curation/pin-artist")
+def pin_artist_api(request: Request, body: PinArtistBody):
+    try:
+        res = toggle_pinned_artist(
+            request.app.state.settings,
+            artist=body.artist,
+            pinned=body.pinned,
+            batch_id=body.batch_id,
+        )
+        return {"ok": True, **res}
+    except BatchReadOnlyError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)

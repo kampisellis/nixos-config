@@ -737,10 +737,12 @@ def test_08_safe_default_rel_pop_confidence_gate_and_deezer_signal(env_fixture):
     cr_en = "Ξένα/06_Jazz - Blues - Lounge"
     cr_gr_b = "Ελληνικά/02_Λαϊκό"
 
-    def pop(lb=None, top1_lb=0, dz=None, top1_dz=0):
+    def pop(lb=None, top1_lb=0, dz=None, top1_dz=0, dz_pos=None):
+        if dz and dz_pos is None:
+            dz_pos = {k: i + 1 for i, (k, _v) in enumerate(sorted(dz.items(), key=lambda kv: -kv[1]))}
         return {
             "lb_tracks": lb or {}, "top1_lb": top1_lb,
-            "dz_tracks": dz or {}, "top1_dz": top1_dz,
+            "dz_tracks": dz or {}, "dz_pos": dz_pos or {}, "top1_dz": top1_dz,
         }
 
     def run(batch, cr, artist, titles, pop_data):
@@ -777,13 +779,14 @@ def test_08_safe_default_rel_pop_confidence_gate_and_deezer_signal(env_fixture):
     )
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
 
-    # 3. Relative popularity via Deezer top 100: 8%-15% grey zone stays KEEP, <8% PRUNE, missing -> UNRECOGNIZED_SAFE
+    # 3. Deezer 1-based position: #1-#5 KEEP_TOP, #6-#15 KEEP_POPULAR, #16-#25 KEEP_SAFE, >#25 PRUNE, missing -> UNRECOGNIZED_SAFE
     titles12 = [f"Song {i:02d}" for i in range(1, 13)]
-    dz = {
-        "song 01": 900000, "song 02": 800000, "song 03": 700000, "song 04": 600000, "song 05": 500000,
-        "song 06": 200000, "song 07": 180000, "song 08": 90000, "song 09": 30000, "song 10": 25000,
+    dz = {f"song {i:02d}": 900000 - i * 10000 for i in range(1, 11)}
+    dz_pos = {
+        "song 01": 1, "song 02": 2, "song 03": 3, "song 04": 4, "song 05": 5,
+        "song 06": 10, "song 07": 12, "song 08": 20, "song 09": 28, "song 10": 35,
     }
-    rows = run("B_G3", cr_en, "Artist Three", titles12, pop(dz=dz, top1_dz=900000))
+    rows = run("B_G3", cr_en, "Artist Three", titles12, pop(dz=dz, top1_dz=900000, dz_pos=dz_pos))
     for r in rows[:5]:
         assert r["decision"] == "KEEP" and r["reason"].startswith("KEEP_TOP")
     for r in rows[5:7]:
@@ -794,12 +797,12 @@ def test_08_safe_default_rel_pop_confidence_gate_and_deezer_signal(env_fixture):
     assert rows[10]["decision"] == "KEEP" and rows[10]["reason"] == "UNRECOGNIZED_SAFE"
     assert rows[11]["decision"] == "KEEP" and rows[11]["reason"] == "UNRECOGNIZED_SAFE"
 
-    # 4a. Greek crate: 5/10 matched (50% < 60%) -> KEEP_LOW_DATA
+    # 4a. Greek crate: 3/10 matched (30% < 35% and < 8) -> KEEP_LOW_DATA
     gr_titles = [f"Τραγούδι {i:02d}" for i in range(1, 11)]
     from crates.normalize import phonetic_key
     gk = [phonetic_key(t) for t in gr_titles]
-    lb5 = {gk[i]: 100000 - i * 1000 for i in range(5)}
-    rows = run("B_G4A", cr_gr_b, "Ελληνας Α", gr_titles, pop(lb=lb5, top1_lb=100000))
+    lb3 = {gk[i]: 100000 - i * 1000 for i in range(3)}
+    rows = run("B_G4A", cr_gr_b, "Ελληνας Α", gr_titles, pop(lb=lb3, top1_lb=100000))
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_LOW_DATA" for r in rows)
 
     # 4b. Greek crate: 7/10 matched (70%): 6% stays KEEP (>= 5%), 3% is PRUNE
@@ -959,12 +962,13 @@ def test_10_deezer_strict_match_listenbrainz_and_api_cache(env_fixture):
                 })
             return FakeResp(200, {"data": []})
         if "api.deezer.com/artist/777/top" in url:
-            return FakeResp(200, {
-                "data": [
-                    {"title": f"Κομμάτι {i:02d}", "rank": (900000 - i * 20000 if i < 8 else 20000)}
-                    for i in range(10)
-                ]
-            })
+            top_data = [{"title": f"Κομμάτι {i:02d}", "rank": 900000 - i * 10000} for i in range(8)]
+            top_data += [{"title": f"Extra DZ {j:02d}", "rank": 500000 - j * 5000} for j in range(20)]
+            top_data += [
+                {"title": "Κομμάτι 08", "rank": 20000},
+                {"title": "Κομμάτι 09", "rank": 15000},
+            ]
+            return FakeResp(200, {"data": top_data})
         if "musicbrainz.org" in url:
             q = (params or {}).get("query", "")
             if "Alpha Band" in q:
@@ -999,7 +1003,7 @@ def test_10_deezer_strict_match_listenbrainz_and_api_cache(env_fixture):
         hit_dz, dz_entry = cache.get("deezer_artist", loose_key("Σωκράτης Μάλαμας"))
         assert hit_dz is True and dz_entry["id"] == 777
         hit_top, dz_top = cache.get("deezer_artist_top", "777")
-        assert hit_top is True and len(dz_top) == 10
+        assert hit_top is True and len(dz_top) == 30
         # Beta Band LB cache is trimmed to 300 items with only the 4 essential keys
         hit_lb, lb_cached = cache.get("lb_artist_top", "mbid-beta")
         assert hit_lb is True and len(lb_cached) == 300
@@ -1387,3 +1391,38 @@ def test_17_downloads_bulk_remove_and_clean_ui_rendering(env_fixture):
     assert "Electronic - Club" not in cr_html
     assert "Ελληνικά" in cr_html and "Ξένα" in cr_html
 
+def test_18_pinned_artists_api_and_prune_protection(env_fixture):
+    c: TestClient = env_fixture["client"]
+    settings: Settings = env_fixture["settings"]
+    from crates.services.prune_proposals import generate_prune_proposals
+    from crates.services.tsv_io import read_tsv, write_tsv
+
+    h = {"Origin": "https://crates.kampisellis.com"}
+    r1 = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Λόγος Τιμής"})
+    assert r1.status_code == 200 and r1.json()["pinned"] is True
+    assert "Λόγος Τιμής" in c.get("/api/pinned").json()["pinned_artists"]
+
+    cr_gr = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap"
+    bdir = settings.curation_dir / "B_PIN_ART"
+    bdir.mkdir(parents=True)
+    inv = [
+        {
+            "track_id": str(i + 1), "crate_rel": cr_gr, "tier": "Catalog", "quality": "MP3",
+            "duration_sec": "215.0", "artist": "Λόγος Τιμής", "title": f"Κομμάτι {i:02d}",
+            "source": "s", "artist_crate_cnt": "12", "flags": "",
+        }
+        for i in range(12)
+    ]
+    write_tsv(
+        bdir / "B_PIN_ART_inventory.tsv",
+        ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+        inv,
+    )
+    generate_prune_proposals(settings, "B_PIN_ART", [cr_gr], offline=True)
+    rows = read_tsv(bdir / "B_PIN_ART_prune.tsv")
+    assert len(rows) == 12
+    assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_PINNED" for r in rows)
+
+    r2 = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Λόγος Τιμής"})
+    assert r2.status_code == 200 and r2.json()["pinned"] is False
+    assert c.get("/api/pinned").json()["pinned_artists"] == []

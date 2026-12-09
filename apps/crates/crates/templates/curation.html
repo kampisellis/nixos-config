@@ -151,6 +151,13 @@
                   <td class="num {% if g.prune > 0 %}text-bad{% else %}muted{% endif %}">{{ g.prune }}</td>
                   {% if not is_readonly %}
                     <td class="num">
+                      <button type="button"
+                              class="btn btn-sm artist-pin-btn {% if g.is_artist_pinned %}btn-primary{% endif %}"
+                              data-artist="{{ g.artist }}"
+                              data-pinned="{{ '1' if g.is_artist_pinned else '0' }}"
+                              title="{% if g.is_artist_pinned %}Ξεκαρφίτσωμα καλλιτέχνη (προστατευμένος από DISCOG_FILLER){% else %}Καρφίτσωμα καλλιτέχνη (προστασία από DISCOG_FILLER / cap){% endif %}">
+                        {% if g.is_artist_pinned %}&#9733; Καρφιτσωμένος{% else %}Καρφίτσωμα καλλιτέχνη{% endif %}
+                      </button>
                       <button type="button" class="btn btn-sm artist-bulk-btn"
                               data-crate="{{ g.crate_rel }}" data-artist="{{ g.artist }}" data-dec="KEEP" data-total="{{ g.total }}">Όλα Κρατάω</button>
                       <button type="button" class="btn btn-sm btn-danger artist-bulk-btn"
@@ -632,6 +639,27 @@
           toast(isPinned
             ? `Καρφιτσώθηκε: ${btn.dataset.artist} — ${btn.dataset.title}`
             : `Ξεκαρφιτσώθηκε: ${btn.dataset.artist} — ${btn.dataset.title}`);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+    });
+
+    // Whole-artist pin toggle (persistent pinned_artists in pinned.json)
+    document.querySelectorAll(".artist-pin-btn").forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          const res = await api("/api/curation/pin-artist", {
+            method: "POST",
+            body: JSON.stringify({ artist: btn.dataset.artist, batch_id: batchId }),
+          });
+          if (res.pinned) {
+            const extra = res.flipped_to_keep > 0 ? ` (${res.flipped_to_keep} κομμάτια → Κρατάω)` : "";
+            toast(`Καρφιτσώθηκε ο καλλιτέχνης: ${btn.dataset.artist}${extra}.`);
+          } else {
+            toast(`Ξεκαρφιτσώθηκε ο καλλιτέχνης: ${btn.dataset.artist}.`);
+          }
+          window.location.reload();
         } catch (err) {
           toast(err.message, true);
         }

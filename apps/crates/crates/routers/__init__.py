@@ -54,6 +54,7 @@ _REJECTED_REASON_MAP = {
 
 _VERIFY_STATUS_MAP = {
     "AUTHORITY_VERIFIED": ("Επιβεβαιωμένο", "ok"),
+    "DEEZER_VERIFIED": ("Επιβεβαιωμένο (Deezer)", "ok"),
     "MB_OK": ("Επιβεβαιωμένο", "ok"),
     "OK": ("Επιβεβαιωμένο", "ok"),
     "MB_MISS": ("Χωρίς αντιστοίχιση MB", "warn"),
