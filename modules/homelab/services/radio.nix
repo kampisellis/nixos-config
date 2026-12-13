@@ -70,7 +70,7 @@ let
     {
       slug = "riot";
       name = "RIOT";
-      description = "Rock, Punk & Hard Rock";
+      description = "Punk & Hard Rock";
       mount = "/listen/riot";
       theme = {
         accent = "#ff2a2a";
@@ -82,7 +82,7 @@ let
     {
       slug = "fuzz";
       name = "FUZZ";
-      description = "Psychedelic Rock, Classic Rock Ballads & Garage Rock";
+      description = "Garage / Stoner / Psychedelic Rock";
       mount = "/listen/fuzz";
       theme = {
         accent = "#ff9e2c";
@@ -106,7 +106,7 @@ let
     {
       slug = "nocturne";
       name = "NOCTURNE";
-      description = "Post-Punk, Lo-fi, Downtempo & Trip-Hop";
+      description = "Lo-fi - Trip-Hop";
       mount = "/listen/nocturne";
       theme = {
         accent = "#ff66b2";
@@ -118,7 +118,7 @@ let
     {
       slug = "groove";
       name = "GROOVE";
-      description = "Reggae & Funk";
+      description = "Reggae";
       mount = "/listen/groove";
       theme = {
         accent = "#f0d000";
@@ -130,7 +130,7 @@ let
     {
       slug = "asphalt";
       name = "ASPHALT";
-      description = "Greek Hip Hop & Rap";
+      description = "Hip Hop - Rap";
       mount = "/listen/asphalt";
       theme = {
         accent = "#c76dff";
