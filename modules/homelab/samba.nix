@@ -38,7 +38,9 @@ in
           "force user" = cfg.user;
           "force group" = "users";
           "create mask" = "0664";
+          "force create mode" = "0640";
           "directory mask" = "0775";
+          "force directory mode" = "0750";
           "veto files" = "/Immich/";
         };
       };

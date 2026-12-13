@@ -19,5 +19,6 @@
     ./services/slskd.nix
     ./services/dj-library.nix
     ./services/crates.nix
+    ./services/radio.nix
   ];
 }

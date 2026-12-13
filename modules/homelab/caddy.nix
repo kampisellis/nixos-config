@@ -74,62 +74,118 @@ in
         servers {
           protocols h1 h2
         }
+      ''
+      + lib.optionalString cfg.radio.enable ''
+        servers :${toString cfg.ports.radioPublic} {
+          protocols h1 h2
+          trusted_proxies static ${cfg.ips.netbirdProxy}/32
+        }
       '';
 
-      # Plain HTTP listener for the Hugo static site consumed by the external VPS over NetBird
-      virtualHosts.":${toString cfg.ports.staticSite}" = {
-        extraConfig = ''
-          encode zstd gzip
-          root * /var/lib/kampisellis-site/site
-          file_server
-        '';
-      };
-
-      virtualHosts."${cfg.domain}, www.${cfg.domain}, cv.${cfg.domain}" = {
-        extraConfig = ''
-          tls {
-            dns cloudflare {env.CLOUDFLARE_API_TOKEN}
-            resolvers 1.1.1.1 8.8.8.8
-          }
+      extraConfig = lib.optionalString cfg.radio.enable ''
+        (radio_routes) {
           header {
-            X-Content-Type-Options "nosniff"
-            Referrer-Policy "strict-origin-when-cross-origin"
-          }
-          @redirect host www.${cfg.domain} cv.${cfg.domain}
-          redir @redirect https://${cfg.domain}{uri} permanent
-          encode zstd gzip
-          root * /var/lib/kampisellis-site/site
-          file_server
-        '';
-      };
-
-      virtualHosts."*.${cfg.domain}" = {
-        extraConfig = ''
-          tls {
-            dns cloudflare {env.CLOUDFLARE_API_TOKEN}
-            resolvers 1.1.1.1 8.8.8.8
-          }
-
-          # "?" only sets a header when the upstream did not already send it (avoids duplicates)
-          header {
-            X-Robots-Tag "noindex, nofollow, noarchive"
+            Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self'"
             ?X-Content-Type-Options "nosniff"
             ?Referrer-Policy "strict-origin-when-cross-origin"
           }
 
-          @blocked {
-            not client_ip private_ranges ${cfg.subnets.netbird}
-          }
-          handle @blocked {
+          @radio_internal path /api/internal /api/internal/*
+          handle @radio_internal {
             respond "Forbidden" 403
           }
 
-          ${generatedHandles}
+          @radio_listen path /listen/*
+          handle @radio_listen {
+            reverse_proxy http://127.0.0.1:${toString cfg.ports.icecast} {
+              flush_interval -1
+            }
+          }
+
+          @radio_events path /api/events
+          handle @radio_events {
+            reverse_proxy http://127.0.0.1:${toString cfg.ports.radioApi} {
+              flush_interval -1
+              header_up X-Real-IP {client_ip}
+            }
+          }
 
           handle {
-            respond "Service not configured" 404
+            reverse_proxy http://127.0.0.1:${toString cfg.ports.radioApi} {
+              header_up X-Real-IP {client_ip}
+            }
           }
-        '';
+        }
+      '';
+
+      virtualHosts = {
+        # Plain HTTP listener for the Hugo static site consumed by the external VPS over NetBird
+        ":${toString cfg.ports.staticSite}" = {
+          extraConfig = ''
+            encode zstd gzip
+            root * /var/lib/kampisellis-site/site
+            file_server
+          '';
+        };
+
+        "${cfg.domain}, www.${cfg.domain}, cv.${cfg.domain}" = {
+          extraConfig = ''
+            tls {
+              dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+              resolvers 1.1.1.1 8.8.8.8
+            }
+            header {
+              X-Content-Type-Options "nosniff"
+              Referrer-Policy "strict-origin-when-cross-origin"
+            }
+            @redirect host www.${cfg.domain} cv.${cfg.domain}
+            redir @redirect https://${cfg.domain}{uri} permanent
+            encode zstd gzip
+            root * /var/lib/kampisellis-site/site
+            file_server
+          '';
+        };
+
+        "*.${cfg.domain}" = {
+          extraConfig = ''
+            tls {
+              dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+              resolvers 1.1.1.1 8.8.8.8
+            }
+
+            # "?" only sets a header when the upstream did not already send it (avoids duplicates)
+            header {
+              X-Robots-Tag "noindex, nofollow, noarchive"
+              ?X-Content-Type-Options "nosniff"
+              ?Referrer-Policy "strict-origin-when-cross-origin"
+            }
+
+            @blocked {
+              not client_ip private_ranges ${cfg.subnets.netbird}
+            }
+            handle @blocked {
+              respond "Forbidden" 403
+            }
+
+            ${generatedHandles}
+
+            handle {
+              respond "Service not configured" 404
+            }
+          '';
+        };
+      }
+      // lib.optionalAttrs cfg.radio.enable {
+        # Plain HTTP listener for the public web radio consumed by the Oracle VPS NetBird proxy over wt0
+        ":${toString cfg.ports.radioPublic}" = {
+          extraConfig = ''
+            @radio_admin path /api/admin /api/admin/*
+            handle @radio_admin {
+              respond "Forbidden" 403
+            }
+            import radio_routes
+          '';
+        };
       };
     };
 

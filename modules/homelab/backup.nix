@@ -55,7 +55,8 @@ in
               "sanoid.service"
               "postgresqlBackup-immich.service"
               "backup-vaultwarden.service"
-            ];
+            ]
+            ++ lib.optional cfg.radio.enable "backup-radio-api.service";
           };
           "data-backup" = {
             source = "tank/data";
@@ -73,6 +74,9 @@ in
         paths = [
           "/var/lib/backup/postgresql"
           "/var/lib/backup/vaultwarden"
+        ]
+        ++ lib.optional cfg.radio.enable "/var/lib/backup/radio-api"
+        ++ [
           "/var/lib/radicale"
           "/var/lib/couchdb"
           "/var/lib/private/technitium-dns-server"
@@ -133,14 +137,16 @@ in
       sanoid.after = [
         "postgresqlBackup-immich.service"
         "backup-vaultwarden.service"
-      ];
+      ]
+      ++ lib.optional cfg.radio.enable "backup-radio-api.service";
 
       restic-backups-gdrive-system = {
         after = [
           "network-online.target"
           "postgresqlBackup-immich.service"
           "backup-vaultwarden.service"
-        ];
+        ]
+        ++ lib.optional cfg.radio.enable "backup-radio-api.service";
         wants = [ "network-online.target" ];
         serviceConfig.ExecStartPre = lib.mkBefore [
           "${pkgs.coreutils}/bin/test -s ${cfg.secretsDir}/restic.pass"

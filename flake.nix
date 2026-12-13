@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
+    radio-stack = {
+      url = "github:kampisellis/radio-stack";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -11,6 +15,7 @@
       self,
       nixpkgs,
       nixpkgs-unstable,
+      radio-stack,
       ...
     }:
     let
@@ -34,7 +39,7 @@
         nixpkgs.lib.nixosSystem {
           inherit system;
           specialArgs = {
-            inherit nixpkgs-unstable pkgs-unstable;
+            inherit nixpkgs-unstable pkgs-unstable radio-stack;
           };
           modules = [
             { nixpkgs.config.allowUnfree = allowUnfree; }

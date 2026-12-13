@@ -32,10 +32,31 @@
         "type": "github"
       }
     },
+    "radio-stack": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797156846,
+        "narHash": "sha256-w0fcWIyVrgp9g9nhiqChmK/zboHOGvdnBSKI2DJ4qfk=",
+        "owner": "kampisellis",
+        "repo": "radio-stack",
+        "rev": "16b54670cc3ee0dae5c7e3376f90c496954bb0b1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kampisellis",
+        "repo": "radio-stack",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "nixpkgs-unstable": "nixpkgs-unstable"
+        "nixpkgs-unstable": "nixpkgs-unstable",
+        "radio-stack": "radio-stack"
       }
     }
   },

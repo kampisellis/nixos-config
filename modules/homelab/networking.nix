@@ -112,6 +112,7 @@ in
               443
               445
               cfg.ports.staticSite
+              cfg.ports.radioPublic
             ];
             allowedUDPPorts = [
               53

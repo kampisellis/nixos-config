@@ -153,6 +153,12 @@ in
         default = "10.10.10.1";
         description = "MikroTik LAN default gateway IPv4 address.";
       };
+
+      netbirdProxy = mkOption {
+        type = types.str;
+        default = "100.76.72.40";
+        description = "NetBird wt0 peer IPv4 address of the Oracle VPS reverse proxy.";
+      };
     };
 
     subnets = {
@@ -246,6 +252,24 @@ in
         type = types.port;
         default = 8085;
         description = "HTTP port serving the Hugo static site for the external VPS.";
+      };
+
+      radioPublic = mkOption {
+        type = types.port;
+        default = 8086;
+        description = "HTTP port serving the public web radio over NetBird wt0.";
+      };
+
+      radioApi = mkOption {
+        type = types.port;
+        default = 3100;
+        description = "Internal loopback port for radio-api companion server.";
+      };
+
+      icecast = mkOption {
+        type = types.port;
+        default = 8005;
+        description = "Internal loopback port for Icecast2 streaming server.";
       };
 
       caddyAdmin = mkOption {
