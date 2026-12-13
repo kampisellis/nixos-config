@@ -1398,9 +1398,16 @@ def test_18_pinned_artists_api_and_prune_protection(env_fixture):
     from crates.services.tsv_io import read_tsv, write_tsv
 
     h = {"Origin": "https://crates.kampisellis.com"}
+
+    # Backwards-compat: existing track pin must survive artist pin/unpin
+    rt = c.post("/api/pinned/toggle", headers=h, json={"artist": "Portishead", "title": "Glory Box"})
+    assert rt.status_code == 200 and rt.json()["pinned"] is True
+
     r1 = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Λόγος Τιμής"})
     assert r1.status_code == 200 and r1.json()["pinned"] is True
-    assert "Λόγος Τιμής" in c.get("/api/pinned").json()["pinned_artists"]
+    pinned_state = c.get("/api/pinned").json()
+    assert "Λόγος Τιμής" in pinned_state["pinned_artists"]
+    assert pinned_state["count"] == 1
 
     cr_gr = "Ελληνικά/07_Ελληνικό Hip-Hop & Rap"
     bdir = settings.curation_dir / "B_PIN_ART"
@@ -1409,20 +1416,213 @@ def test_18_pinned_artists_api_and_prune_protection(env_fixture):
         {
             "track_id": str(i + 1), "crate_rel": cr_gr, "tier": "Catalog", "quality": "MP3",
             "duration_sec": "215.0", "artist": "Λόγος Τιμής", "title": f"Κομμάτι {i:02d}",
-            "source": "s", "artist_crate_cnt": "12", "flags": "",
+            "source": "s", "artist_crate_cnt": "20", "flags": "",
         }
-        for i in range(12)
+        for i in range(20)
     ]
     write_tsv(
         bdir / "B_PIN_ART_inventory.tsv",
         ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
         inv,
     )
+    # 20 tracks (> soft_ceiling=15) must ALL stay KEEP_PINNED (protected from DISCOG_FILLER & soft_ceiling)
     generate_prune_proposals(settings, "B_PIN_ART", [cr_gr], offline=True)
     rows = read_tsv(bdir / "B_PIN_ART_prune.tsv")
-    assert len(rows) == 12
+    assert len(rows) == 20
     assert all(r["decision"] == "KEEP" and r["reason"] == "KEEP_PINNED" for r in rows)
+
+    # UI renders "Καρφίτσωμα καλλιτέχνη" in "Σύνοψη ανά καλλιτέχνη"
+    html_b0 = c.get("/curation?batch=B0").text
+    assert "Σύνοψη ανά καλλιτέχνη" in html_b0
+    assert "Καρφίτσωμα καλλιτέχνη" in html_b0
+
+    # Pinning artist on Draft batch flips DISCOG_FILLER to KEEP_PINNED, leaving SAME_CRATE_DUP untouched
+    b_draft = settings.curation_dir / "B_PIN_DRAFT"
+    b_draft.mkdir(parents=True)
+    (b_draft / "B_PIN_DRAFT_prune.tsv").write_text(
+        "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n"
+        f"PRUNE\tCatalog\tMP3\t210.0\t12\tTest Artist\tDeep Cut\tDISCOG_FILLER (Deezer #35 > 25)\t{cr_gr}\t1\n"
+        f"PRUNE\tCatalog\tMP3\t210.0\t12\tTest Artist\tDup Cut\tSAME_CRATE_DUP\t{cr_gr}\t2\n",
+        encoding="utf-8",
+    )
+    r_flip = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Test Artist", "batch_id": "B_PIN_DRAFT"})
+    assert r_flip.status_code == 200 and r_flip.json()["flipped_to_keep"] == 1
+    draft_rows = {r["track_id"]: r for r in read_tsv(b_draft / "B_PIN_DRAFT_prune.tsv")}
+    assert draft_rows["1"]["decision"] == "KEEP" and draft_rows["1"]["reason"] == "KEEP_PINNED"
+    assert draft_rows["2"]["decision"] == "PRUNE" and draft_rows["2"]["reason"] == "SAME_CRATE_DUP"
+
+    # 409 guard when batch is Applied (has undo_manifest)
+    b_app = settings.curation_dir / "B_PIN_APP"
+    b_app.mkdir(parents=True)
+    (b_app / "B_PIN_APP_prune.tsv").write_text(
+        "decision\ttier\tquality\tdur\tart_cnt\tartist\ttitle\treason\tcrate_rel\ttrack_id\n",
+        encoding="utf-8",
+    )
+    trash_app = settings.trash_pruned_root / "B_PIN_APP"
+    trash_app.mkdir(parents=True)
+    (trash_app / "undo_manifest.json").write_text(
+        json.dumps({"entries": [{"track_id": 1, "restored": False}]}),
+        encoding="utf-8",
+    )
+    r_ro = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Test Artist", "batch_id": "B_PIN_APP"})
+    assert r_ro.status_code == 409
 
     r2 = c.post("/api/curation/pin-artist", headers=h, json={"artist": "Λόγος Τιμής"})
     assert r2.status_code == 200 and r2.json()["pinned"] is False
-    assert c.get("/api/pinned").json()["pinned_artists"] == []
+    assert "Λόγος Τιμής" not in c.get("/api/pinned").json()["pinned_artists"]
+    assert c.get("/api/pinned").json()["count"] == 1  # track pin still intact
+
+
+def test_19_dz_pos_lb_ratio_decoupling_and_matched_8_gate(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.normalize import phonetic_key
+    from crates.services.tsv_io import read_tsv, write_tsv
+
+    def _run_batch(batch: str, cr: str, artist: str, titles: list[str], pop_data: dict) -> list[dict]:
+        bdir = settings.curation_dir / batch
+        bdir.mkdir(parents=True)
+        inv = [
+            {
+                "track_id": str(i + 1), "crate_rel": cr, "tier": "Catalog", "quality": "MP3",
+                "duration_sec": "215.0", "artist": artist, "title": t, "source": "s",
+                "artist_crate_cnt": str(len(titles)), "flags": "",
+            }
+            for i, t in enumerate(titles)
+        ]
+        write_tsv(
+            bdir / f"{batch}_inventory.tsv",
+            ["track_id", "crate_rel", "tier", "quality", "duration_sec", "artist", "title", "source", "artist_crate_cnt", "flags"],
+            inv,
+        )
+        with mock.patch("crates.services.prune_proposals._fetch_artist_popularity", return_value=pop_data):
+            generate_prune_proposals(settings, batch, [cr], offline=False)
+        out = {r["track_id"]: r for r in read_tsv(bdir / f"{batch}_prune.tsv")}
+        return [out[str(i + 1)] for i in range(len(titles))]
+
+    # 1. Decoupling: LB < 5% (GR) MUST prune even when Deezer has high rank & dz_pos <= 25;
+    #    and dz_pos > 25 MUST prune even when LB >= 5%.
+    cr_gr = "Ελληνικά/01_Έντεχνο"
+    gr_titles = [f"Τραγούδι {i:02d}" for i in range(1, 11)]
+    gk = [phonetic_key(t) for t in gr_titles]
+    pop_decoupled = {
+        "lb_tracks": {
+            gk[0]: 100000, gk[1]: 90000, gk[2]: 80000, gk[3]: 70000, gk[4]: 60000,
+            gk[5]: 3000,   # LB 3% (<5%) BUT Deezer #10 (high rank) -> must still PRUNE via LB
+            gk[6]: 12000,  # LB 12% (>=5%) BUT Deezer #28 (>25) -> must still PRUNE via Deezer pos
+            gk[7]: 10000,  # LB 10% (>=5%) AND Deezer #18 (<=25) -> KEEP_SAFE
+        },
+        "top1_lb": 100000,
+        "dz_tracks": {gk[i]: 900000 - i * 10000 for i in range(8)},
+        "dz_pos": {
+            gk[0]: 1, gk[1]: 2, gk[2]: 3, gk[3]: 4, gk[4]: 5,
+            gk[5]: 10,
+            gk[6]: 28,
+            gk[7]: 18,
+        },
+        "top1_dz": 900000,
+    }
+    rows = _run_batch("B_DEC", cr_gr, "Έλληνας Τραγουδιστής", gr_titles, pop_decoupled)
+    assert rows[5]["decision"] == "PRUNE" and "LB 3.0%" in rows[5]["reason"]
+    assert rows[6]["decision"] == "PRUNE" and "Deezer #28 > 25" in rows[6]["reason"]
+    assert rows[7]["decision"] == "KEEP" and rows[7]["reason"].startswith("KEEP_SAFE")
+    assert rows[8]["decision"] == "KEEP" and rows[8]["reason"] == "UNRECOGNIZED_SAFE"
+
+    # 2. MEGA_ROCK_CRATES uses dz_pos_limit = 30 (#28 stays KEEP, #31 is PRUNE)
+    cr_mega = "Ξένα/01_Classic, Psychedelic & Garage Rock"
+    mega_titles = [f"Rock Song {i:02d}" for i in range(1, 16)]
+    mk = [phonetic_key(t) for t in mega_titles]
+    dz_pos_mega = {mk[i]: i + 1 for i in range(8)}
+    dz_pos_mega[mk[8]] = 28
+    dz_pos_mega[mk[9]] = 31
+    pop_mega = {
+        "lb_tracks": {},
+        "top1_lb": 0,
+        "dz_tracks": {k: 800000 for k in dz_pos_mega},
+        "dz_pos": dz_pos_mega,
+        "top1_dz": 800000,
+    }
+    mrows = _run_batch("B_MEGA", cr_mega, "Classic Band", mega_titles, pop_mega)
+    assert mrows[8]["decision"] == "KEEP" and mrows[8]["reason"].startswith("KEEP_SAFE")
+    assert mrows[9]["decision"] == "PRUNE" and "Deezer #31 > 30" in mrows[9]["reason"]
+
+    # 3. Bloated artist (79 tracks) with 10 matched (< 30%/35% ratio, BUT matched >= 8 -> gate PASSES!)
+    bloat_titles = [f"Track {i:02d}" for i in range(1, 80)]
+    bk = [phonetic_key(t) for t in bloat_titles]
+    dz_pos_bloat = {bk[i]: i + 1 for i in range(5)}
+    for j in range(5, 10):
+        dz_pos_bloat[bk[j]] = 26 + j  # #31..#35 -> PRUNE
+    pop_bloat = {
+        "lb_tracks": {},
+        "top1_lb": 0,
+        "dz_tracks": {k: 500000 for k in dz_pos_bloat},
+        "dz_pos": dz_pos_bloat,
+        "top1_dz": 500000,
+    }
+    brows = _run_batch("B_BLOAT79", cr_gr, "Γιώργος Νταλάρας", bloat_titles, pop_bloat)
+    assert all(brows[i]["decision"] == "KEEP" and brows[i]["reason"].startswith("KEEP_TOP") for i in range(5))
+    assert all(brows[i]["decision"] == "PRUNE" and brows[i]["reason"].startswith("DISCOG_FILLER") for i in range(5, 10))
+    assert all(brows[i]["decision"] == "KEEP" and brows[i]["reason"] == "UNRECOGNIZED_SAFE" for i in range(10, 79))
+
+
+def test_20_deezer_greek_matching_top_len_fallback_and_cache_invalidation(env_fixture):
+    settings: Settings = env_fixture["settings"]
+    from crates.normalize import loose_key
+    from crates.services.api_cache import ApiCache
+    from crates.services.prune_proposals import _artist_matches, _fetch_deezer_artist_top
+
+    # 1. Exact matching across all 5 tricky Greek/Foreign artist variants
+    assert _artist_matches("Γιώργος Νταλάρας", "George Dalaras") is True
+    assert _artist_matches("Μάνος Χατζιδάκις", "Manos Hadjidakis") is True
+    assert _artist_matches("Γιάννης Κότσιρας", "Yiannis Kotsiras") is True
+    assert _artist_matches("Τα Ξύλινα Σπαθιά", "Xilina Spathia") is True
+    assert _artist_matches("Joan Jett & The Blackhearts", "Joan Jett and the Blackhearts") is True
+    assert _artist_matches("Γιάννης Κότσιρας", "Giannis Parios") is False
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: object):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    calls: list[str] = []
+
+    def fake_get(url, params=None, timeout=12):
+        calls.append(url)
+        if "search/artist" in url:
+            return FakeResp(200, {
+                "data": [
+                    {"id": 143624, "name": "Giannis Kotsiras", "nb_fan": 9000},  # higher fans, EMPTY top
+                    {"id": 70219, "name": "Yiannis Kotsiras", "nb_fan": 5465},   # real profile with >=5 tracks
+                ]
+            })
+        if "/artist/143624/top" in url:
+            return FakeResp(200, {"data": [{"title": "Only One", "rank": 50000}]})
+        if "/artist/70219/top" in url:
+            return FakeResp(200, {
+                "data": [{"title": f"Hit {i}", "rank": 300000 - i * 10000} for i in range(1, 9)]
+            })
+        return FakeResp(404, {})
+
+    sess = mock.MagicMock()
+    sess.get.side_effect = fake_get
+
+    # Seed old v:1 stale empty entry (must be invalidated) AND old v:1 valid entry with >=5 tracks (must stay cached)
+    with ApiCache(settings.api_cache_path) as cache:
+        cache.set("deezer_artist", loose_key("Γιάννης Κότσιρας"), {"id": 143624, "name": "Giannis Kotsiras", "nb_fan": 292, "v": 1}, ok=False)
+        cache.set("deezer_artist_top", "143624", [], ok=False)
+        cache.set("deezer_artist", loose_key("Valid Old Artist"), {"id": 888, "name": "Valid Old Artist", "nb_fan": 5000, "v": 1}, ok=True)
+        cache.set("deezer_artist_top", "888", [{"title": f"Old Hit {i}", "rank": 500000 - i * 1000} for i in range(6)], ok=True)
+
+        with mock.patch("crates.services.prune_proposals.time.sleep", return_value=None):
+            # Old valid v:1 entry (>=5 tracks) -> 0 HTTP calls!
+            dz_t_old, top1_old, dz_p_old = _fetch_deezer_artist_top("Valid Old Artist", sess, cache)
+            assert len(dz_p_old) >= 6 and top1_old == 500000
+            assert calls == []
+
+            # Stale empty entry -> invalidated, skips id=143624 (top_len=1 < 5), picks id=70219 (top_len=8 >= 5)
+            dz_t, top1, dz_p = _fetch_deezer_artist_top("Γιάννης Κότσιρας", sess, cache)
+            assert len(dz_p) >= 8 and top1 == 290000
+            hit, saved = cache.get("deezer_artist", loose_key("Γιάννης Κότσιρας"))
+            assert hit is True and saved["id"] == 70219 and saved["v"] >= 2

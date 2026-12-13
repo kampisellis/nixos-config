@@ -276,6 +276,9 @@ def _normalize_artist_for_deezer(s: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+_DEEZER_ARTIST_CACHE_VERSION = 3
+
+
 def _deezer_variant_key(s: str) -> str:
     """Phonetic key with common Greek/English artist transliteration variants canonicalized."""
     norm = _normalize_artist_for_deezer(s)
@@ -285,13 +288,14 @@ def _deezer_variant_key(s: str) -> str:
     toks = pk.split()
     mapped: list[str] = []
     for tok in toks:
-        if tok in {"giorgos", "yiorgos", "yorgos", "george", "georges", "georgios"}:
+        if tok in {"giorgos", "iorgos", "yiorgos", "yorgos", "george", "georges", "georgios"}:
             mapped.append("giorgos")
-        elif tok in {"gianis", "giannis", "yianis", "yiannis", "yanis", "yannis", "ioanis", "ioannis"}:
+        elif tok in {"gianis", "giannis", "ianis", "yianis", "yiannis", "yanis", "yannis", "ioanis", "ioannis"}:
             mapped.append("gianis")
         else:
             t = re.sub(r"^(?:hadj|hatz|chatz|xatz|hadz|haci)", "hatz", tok)
             t = re.sub(r"^nt", "d", t)
+            t = re.sub(r"^mp", "b", t)
             mapped.append(t)
     return " ".join(mapped)
 
@@ -410,12 +414,14 @@ def _fetch_deezer_artist_top(
             cver = int(cached_val.get("v") or 1)
             if cid > 0:
                 cached_top_hit, cached_top_val = cache.get("deezer_artist_top", str(cid))
-                if cached_top_hit and isinstance(cached_top_val, list) and (len(cached_top_val) >= 5 or cver >= 2):
+                if cached_top_hit and isinstance(cached_top_val, list) and (
+                    len(cached_top_val) >= 5 or cver >= _DEEZER_ARTIST_CACHE_VERSION
+                ):
                     entry = cached_val
                     top_rows = cached_top_val
-                elif not cached_top_hit and cver >= 2:
+                elif not cached_top_hit and cver >= _DEEZER_ARTIST_CACHE_VERSION:
                     entry = cached_val
-            elif cver >= 2:
+            elif cver >= _DEEZER_ARTIST_CACHE_VERSION:
                 entry = cached_val
 
     if entry is None:
@@ -465,13 +471,13 @@ def _fetch_deezer_artist_top(
                     "id": int(chosen_cand.get("id") or 0),
                     "name": str(chosen_cand.get("name") or ""),
                     "nb_fan": int(chosen_cand.get("nb_fan") or 0),
-                    "v": 2,
+                    "v": _DEEZER_ARTIST_CACHE_VERSION,
                 }
                 top_rows = chosen_top
                 if cache is not None:
                     cache.set("deezer_artist", ak, entry, ok=bool(chosen_top))
             else:
-                entry = {"id": 0, "name": "", "nb_fan": 0, "v": 2}
+                entry = {"id": 0, "name": "", "nb_fan": 0, "v": _DEEZER_ARTIST_CACHE_VERSION}
                 top_rows = []
                 if cache is not None:
                     cache.set("deezer_artist", ak, entry, ok=False)
