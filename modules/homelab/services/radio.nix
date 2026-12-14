@@ -408,11 +408,11 @@ let
 in
 {
   options.homelab.radio = {
-    enable = lib.mkEnableOption "Self-hosted multi-station web radio (radio muega)";
+    enable = lib.mkEnableOption "Self-hosted multi-station web radio (Radio Muega Remastered)";
 
     siteName = lib.mkOption {
       type = lib.types.str;
-      default = "radio muega";
+      default = "Radio Muega Remastered";
       description = "Central web radio station brand name exposed to radio-api, Liquidsoap, and Homepage.";
     };
 
