@@ -591,6 +591,19 @@ in
     KWIN_IM_SHOW_ALWAYS = "1";
   };
 
+  # Local container runtime for development & smoke testing (homelab stays container-free).
+  virtualisation.docker = {
+    enable = true;
+    autoPrune = {
+      enable = true;
+      dates = "weekly";
+      flags = [
+        "--all"
+        "--filter=until=168h"
+      ];
+    };
+  };
+
   # systemd uaccess rules handle Android ADB devices without requiring a legacy adbusers group.
   users = {
     groups.giannis.gid = 1000;
@@ -601,6 +614,7 @@ in
       group = "giannis";
       extraGroups = [
         "audio"
+        "docker"
         "gamemode"
         "lp"
         "netbird-wt0"
@@ -641,6 +655,7 @@ in
     (writeShellScriptBin "agy" ''exec nix run github:numtide/llm-agents.nix/c0b9f909da5d15fb74c5f715d64a7de252d85487#antigravity-cli -- "$@"'')
     chromium
 
+    chromaprint
     haruna
     jdk11
     metadata-cleaner
