@@ -368,6 +368,7 @@ let
         mount=mount,
         name=name,
         description=description,
+        url=${builtins.toJSON "https://${svcCfg.publicDomain}"},
         public=false,
         on_error=fun (~restart_in, err) -> begin
           log.important(label="radio-#{slug}", "icecast output error: #{err}; retrying in 3s")
@@ -408,17 +409,17 @@ let
 in
 {
   options.homelab.radio = {
-    enable = lib.mkEnableOption "Self-hosted multi-station web radio (Radio Muega Remastered)";
+    enable = lib.mkEnableOption "Self-hosted multi-station web radio (radio muega)";
 
     siteName = lib.mkOption {
       type = lib.types.str;
-      default = "Radio Muega Remastered";
+      default = "radio muega";
       description = "Central web radio station brand name exposed to radio-api, Liquidsoap, and Homepage.";
     };
 
     publicDomain = lib.mkOption {
       type = lib.types.str;
-      default = "radio.ikampi.dev";
+      default = "muega.cc";
       description = "Public hostname served through the Oracle VPS NetBird reverse proxy.";
     };
 

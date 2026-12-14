@@ -41,6 +41,8 @@ let
   duplicateSubdomains = lib.unique (
     lib.filter (sub: lib.count (s: s == sub) enabledSubdomains > 1) enabledSubdomains
   );
+
+  radioMountPaths = lib.concatMapStringsSep " " (st: st.mount) cfg.radio.stations;
 in
 {
   config = lib.mkIf cfg.enable {
@@ -85,7 +87,7 @@ in
       extraConfig = lib.optionalString cfg.radio.enable ''
         (radio_routes) {
           header {
-            Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self'"
+            Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
             ?X-Content-Type-Options "nosniff"
             ?Referrer-Policy "strict-origin-when-cross-origin"
           }
@@ -95,11 +97,20 @@ in
             respond "Forbidden" 403
           }
 
-          @radio_listen path /listen/*
+          @radio_listen path ${radioMountPaths}
           handle @radio_listen {
             reverse_proxy http://127.0.0.1:${toString cfg.ports.icecast} {
               flush_interval -1
+              header_down -Server
             }
+          }
+
+          @radio_listen_invalid {
+            path /listen /listen/*
+            not path ${radioMountPaths}
+          }
+          handle @radio_listen_invalid {
+            respond "Not Found" 404
           }
 
           @radio_events path /api/events
@@ -179,11 +190,26 @@ in
         # Plain HTTP listener for the public web radio consumed by the Oracle VPS NetBird proxy over wt0
         ":${toString cfg.ports.radioPublic}" = {
           extraConfig = ''
-            @radio_admin path /api/admin /api/admin/*
-            handle @radio_admin {
-              respond "Forbidden" 403
+            route {
+              header {
+                X-Robots-Tag "noindex, nofollow, noai, noimageai"
+                -Server
+                -Via
+              }
+
+              @bad_bots header_regexp User-Agent "(?i)(GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|anthropic-ai|CCBot|Bytespider|Amazonbot|Meta-ExternalAgent|FacebookBot|PerplexityBot|PetalBot|AhrefsBot|SemrushBot|MJ12bot|DotBot|BLEXBot|DataForSeoBot|Scrapy|Diffbot|ImagesiftBot|Barkrowler|ZoominfoBot|SeekportBot|YandexBot|Baiduspider|nikto|sqlmap|masscan|zgrab|nuclei|wpscan|dirbuster|gobuster|acunetix|nessus)"
+              respond @bad_bots "Forbidden" 403
+
+              @probe_paths path *.php /.env /.env.* /.git* /wp-admin* /wp-login* /xmlrpc.php /phpmyadmin* /phpMyAdmin*
+              respond @probe_paths "Not Found" 404
+
+              @radio_admin path /api/admin /api/admin/*
+              respond @radio_admin "Forbidden" 403
+
+              handle {
+                import radio_routes
+              }
             }
-            import radio_routes
           '';
         };
       };
