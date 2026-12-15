@@ -572,6 +572,8 @@ in
               "--ntfy-url=http://127.0.0.1:${toString cfg.ports.ntfy}/radio-reports"
               "--ffmpeg-path=${pkgs.ffmpeg-headless}/bin/ffmpeg"
               "--ffprobe-path=${pkgs.ffmpeg-headless}/bin/ffprobe"
+              "--party-max-per-ip=12"
+              "--party-max-global=15"
             ];
           };
         };

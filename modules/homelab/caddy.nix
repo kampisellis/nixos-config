@@ -121,6 +121,14 @@ in
             }
           }
 
+          @radio_party path /api/party /api/party/*
+          handle @radio_party {
+            reverse_proxy http://127.0.0.1:${toString cfg.ports.radioApi} {
+              flush_interval -1
+              header_up X-Real-IP {client_ip}
+            }
+          }
+
           handle {
             reverse_proxy http://127.0.0.1:${toString cfg.ports.radioApi} {
               header_up X-Real-IP {client_ip}
