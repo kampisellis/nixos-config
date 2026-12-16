@@ -581,6 +581,13 @@ in
     appimage = {
       enable = true;
       binfmt = true;
+      package = pkgs.appimage-run.override {
+        extraPkgs = p: [
+          p.webkitgtk_4_1
+          p.libsoup_3
+          p.glib-networking
+        ];
+      };
     };
   };
 
@@ -670,6 +677,7 @@ in
     amdgpu_top
     android-tools
     cifs-utils
+    gearlever
     kdePackages.gwenview
     kdePackages.plasma-keyboard
     kdePackages.kate
