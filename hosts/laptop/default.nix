@@ -583,9 +583,16 @@ in
       binfmt = true;
       package = pkgs.appimage-run.override {
         extraPkgs = p: [
+          # Flacora (WebKitGTK)
           p.webkitgtk_4_1
           p.libsoup_3
           p.glib-networking
+          # SpotiFLAC (Flutter / GTK)
+          p.json-glib
+          p.libepoxy
+          p.libsecret
+          # Nuvio (NativePlayerBridge -> libmpv.so.2)
+          p.mpv-unwrapped
         ];
       };
     };
