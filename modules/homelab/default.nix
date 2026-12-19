@@ -16,9 +16,6 @@
     ./services/couchdb.nix
     ./services/ntfy.nix
     ./services/searxng.nix
-    ./services/slskd.nix
-    ./services/dj-library.nix
-    ./services/crates.nix
     ./services/radio.nix
   ];
 }

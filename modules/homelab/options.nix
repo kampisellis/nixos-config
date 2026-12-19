@@ -212,18 +212,6 @@ in
         description = "Internal loopback port for SearXNG.";
       };
 
-      slskd = mkOption {
-        type = types.port;
-        default = 5030;
-        description = "Internal loopback port for slskd web UI and REST API.";
-      };
-
-      crates = mkOption {
-        type = types.port;
-        default = 5040;
-        description = "Internal loopback port for Crates DJ library control center.";
-      };
-
       homepage = mkOption {
         type = types.port;
         default = 3000;

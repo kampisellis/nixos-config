@@ -29,9 +29,6 @@
     couchdb.enable = true;
     ntfy.enable = true;
     searxng.enable = true;
-    slskd.enable = true;
-    djLibrary.enable = true;
-    crates.enable = true;
     radio.enable = true;
   };
 

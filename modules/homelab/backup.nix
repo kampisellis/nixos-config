@@ -208,9 +208,9 @@ in
         serviceConfig.Type = "oneshot";
       };
 
-      # Daily unencrypted sync of Immich media, Documents, and Site to Google Drive
+      # Daily unencrypted sync of Immich media, Documents, Site, and the Radio music library to Google Drive
       rclone-gdrive-backup = {
-        description = "Sync Immich media, Documents, and Site to Google Drive";
+        description = "Sync Immich media, Documents, Site, and Radio music library to Google Drive";
         startAt = "*-*-* 04:00:00";
         after = [
           "network-online.target"
@@ -236,8 +236,9 @@ in
           MEDIA_SRC="/mnt/nas-data/Giannis/Apps/Immich/library/admin"
           DOCS_SRC="/mnt/nas-data/Giannis/Library/Documents"
           SITE_SRC="/mnt/nas-data/Giannis/Apps/Site"
+          RADIO_SRC="/mnt/nas-data/Giannis/Library/Audio/Radio"
 
-          for src in "$MEDIA_SRC" "$DOCS_SRC" "$SITE_SRC"; do
+          for src in "$MEDIA_SRC" "$DOCS_SRC" "$SITE_SRC" "$RADIO_SRC"; do
             if [[ ! -d "$src" ]]; then
               echo "ERROR: backup source directory missing: $src" >&2
               exit 1
@@ -260,7 +261,7 @@ in
             --log-level=INFO
           )
 
-          # Per-target --max-delete caps calibrated to library sizes (~16.6k media, ~344 documents, ~242 site);
+          # Per-target --max-delete caps calibrated to library sizes (~16.6k media, ~344 documents, ~242 site, Radio music library);
           # run independently so a --max-delete abort on one target does not skip syncing the others.
           failed=0
 
@@ -281,6 +282,13 @@ in
             --backup-dir "gdrive:homelab-backups/_deleted/$TODAY/site" \
             "$SITE_SRC" \
             gdrive:homelab-backups/site || failed=1
+
+          rclone sync "''${RCLONE_FLAGS[@]}" \
+            --exclude '.incoming/**' \
+            --max-delete=500 \
+            --backup-dir "gdrive:homelab-backups/_deleted/$TODAY/music" \
+            "$RADIO_SRC" \
+            gdrive:Music || failed=1
 
           # Expire dated trash folders older than 30 days (by folder name, since moved
           # files keep their original modification times); rclone exit code 3 = directory not found.
