@@ -305,15 +305,15 @@ let
       elsif slug == "nocturne" then
         9.0
       elsif slug == "groove" then
-        7.5
+        8.0
       elsif slug == "fuzz" then
-        7.0
+        7.5
       elsif slug == "asphalt" then
-        6.5
-      elsif slug == "riot" then
-        5.5
-      else
         7.0
+      elsif slug == "riot" then
+        6.0
+      else
+        7.5
       end
     end
 
@@ -328,25 +328,26 @@ let
     end
 
     def dj_transition(default_cross, a, b) =
-      raw_fo = float_of_string(default=default_cross * 0.85, a.metadata["liq_fade_out"])
-      raw_fi = float_of_string(default=default_cross * 0.65, b.metadata["liq_fade_in"])
+      raw_fo = float_of_string(default=default_cross * 0.90, a.metadata["liq_fade_out"])
+      raw_fi = float_of_string(default=default_cross * 0.40, b.metadata["liq_fade_in"])
       fo = clamp_float(raw_fo, 0.4, 12.0)
-      fi = clamp_float(raw_fi, 0.4, 12.0)
+      fi = clamp_float(raw_fi, 0.4, 6.0)
 
-      if a.db_level < -30.0 and b.db_level > a.db_level + 6.0 then
-        # Outgoing tail is already quiet: bring incoming track in gently without an energy dip.
+      # IEEE-754 note: `not (a.db_level >= -36.0)` cleanly catches BOTH quiet tails AND -nan silence.
+      if not (a.db_level >= -36.0) then
+        # Outgoing tail is already quiet/silent: bring incoming track in swiftly so there is zero dead gap.
         add(normalize=false, [
-          fade.in(type="sin", duration=clamp_float(fi * 0.75, 0.4, 10.0), initial_metadata=b.metadata, b.source),
-          fade.out(type="sin", duration=clamp_float(fo * 0.80, 0.4, 10.0), initial_metadata=a.metadata, a.source)
+          fade.in(type="sin", duration=clamp_float(fi * 0.45, 0.4, 2.0), initial_metadata=b.metadata, b.source),
+          fade.out(type="sin", duration=clamp_float(fo * 0.70, 0.4, 8.0), initial_metadata=a.metadata, a.source)
         ])
-      elsif b.db_level < -30.0 and a.db_level > -18.0 then
-        # Incoming track has a soft ambient intro: preserve its intro clarity over the outgoing fade.
+      elsif not (b.db_level >= -34.0) and a.db_level > -20.0 then
+        # Incoming track has a soft ambient intro: preserve its intro clarity over the long outgoing fade.
         add(normalize=false, [
-          fade.in(type="sin", duration=clamp_float(fi * 0.50, 0.4, 8.0), initial_metadata=b.metadata, b.source),
+          fade.in(type="sin", duration=clamp_float(fi * 0.50, 0.4, 2.5), initial_metadata=b.metadata, b.source),
           fade.out(type="sin", duration=fo, initial_metadata=a.metadata, a.source)
         ])
       else
-        # Standard equal-power sinusoidal DJ blend.
+        # Standard asymmetric equal-power DJ blend: audible incoming bloom underneath long silky fade-out.
         add(normalize=false, [
           fade.in(type="sin", duration=fi, initial_metadata=b.metadata, b.source),
           fade.out(type="sin", duration=fo, initial_metadata=a.metadata, a.source)
@@ -412,7 +413,7 @@ let
       s = request.dynamic(
         id="req_#{slug}",
         retry_delay=5.0,
-        prefetch=1,
+        prefetch=2,
         {next_track(slug)}
       )
       s = amplify(id="amp_#{slug}", override="liq_normalize_track_gain", 1.0, s)
