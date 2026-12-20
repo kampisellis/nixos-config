@@ -102,6 +102,11 @@ in
             reverse_proxy http://127.0.0.1:${toString cfg.ports.icecast} {
               flush_interval -1
               header_down -Server
+              transport http {
+                dial_timeout 5s
+                response_header_timeout 10s
+                keepalive off
+              }
             }
           }
 

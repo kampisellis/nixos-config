@@ -70,7 +70,7 @@ let
     {
       slug = "riot";
       name = "RIOT";
-      description = "Punk & Hard Rock";
+      description = "Punk / Rock";
       mount = "/listen/riot";
       theme = {
         accent = "#ff2a2a";
@@ -82,7 +82,7 @@ let
     {
       slug = "fuzz";
       name = "FUZZ";
-      description = "Garage / Stoner / Psychedelic Rock";
+      description = "Stoner / Psych / Blues";
       mount = "/listen/fuzz";
       theme = {
         accent = "#ff9e2c";
@@ -94,7 +94,7 @@ let
     {
       slug = "pulse";
       name = "PULSE";
-      description = "Techno & Psychedelic";
+      description = "Psytrance / Melodic Techno";
       mount = "/listen/pulse";
       theme = {
         accent = "#8cff00";
@@ -106,7 +106,7 @@ let
     {
       slug = "nocturne";
       name = "NOCTURNE";
-      description = "Lo-fi - Trip-Hop";
+      description = "Lo-fi / Chill / Psybient";
       mount = "/listen/nocturne";
       theme = {
         accent = "#ff66b2";
@@ -118,7 +118,7 @@ let
     {
       slug = "groove";
       name = "GROOVE";
-      description = "Reggae";
+      description = "Reggae / Dub / Ska";
       mount = "/listen/groove";
       theme = {
         accent = "#f0d000";
@@ -130,7 +130,7 @@ let
     {
       slug = "asphalt";
       name = "ASPHALT";
-      description = "Hip Hop - Rap";
+      description = "Hip-Hop / Rap";
       mount = "/listen/asphalt";
       theme = {
         accent = "#c76dff";
@@ -177,9 +177,9 @@ let
         <limits>
             <clients>20</clients>
             <sources>8</sources>
-            <queue-size>524288</queue-size>
-            <client-timeout>30</client-timeout>
-            <header-timeout>15</header-timeout>
+            <queue-size>262144</queue-size>
+            <client-timeout>12</client-timeout>
+            <header-timeout>10</header-timeout>
             <source-timeout>10</source-timeout>
             <burst-size>65535</burst-size>
         </limits>
@@ -299,7 +299,62 @@ let
       end
     end
 
-    def report_track(slug, m) =
+    def station_default_cross(slug) =
+      if slug == "pulse" then
+        9.5
+      elsif slug == "nocturne" then
+        9.0
+      elsif slug == "groove" then
+        7.5
+      elsif slug == "fuzz" then
+        7.0
+      elsif slug == "asphalt" then
+        6.5
+      elsif slug == "riot" then
+        5.5
+      else
+        7.0
+      end
+    end
+
+    def clamp_float(v, lo, hi) =
+      if v < lo then
+        lo
+      elsif v > hi then
+        hi
+      else
+        v
+      end
+    end
+
+    def dj_transition(default_cross, a, b) =
+      raw_fo = float_of_string(default=default_cross * 0.85, a.metadata["liq_fade_out"])
+      raw_fi = float_of_string(default=default_cross * 0.65, b.metadata["liq_fade_in"])
+      fo = clamp_float(raw_fo, 0.4, 12.0)
+      fi = clamp_float(raw_fi, 0.4, 12.0)
+
+      if a.db_level < -30.0 and b.db_level > a.db_level + 6.0 then
+        # Outgoing tail is already quiet: bring incoming track in gently without an energy dip.
+        add(normalize=false, [
+          fade.in(type="sin", duration=clamp_float(fi * 0.75, 0.4, 10.0), initial_metadata=b.metadata, b.source),
+          fade.out(type="sin", duration=clamp_float(fo * 0.80, 0.4, 10.0), initial_metadata=a.metadata, a.source)
+        ])
+      elsif b.db_level < -30.0 and a.db_level > -18.0 then
+        # Incoming track has a soft ambient intro: preserve its intro clarity over the outgoing fade.
+        add(normalize=false, [
+          fade.in(type="sin", duration=clamp_float(fi * 0.50, 0.4, 8.0), initial_metadata=b.metadata, b.source),
+          fade.out(type="sin", duration=fo, initial_metadata=a.metadata, a.source)
+        ])
+      else
+        # Standard equal-power sinusoidal DJ blend.
+        add(normalize=false, [
+          fade.in(type="sin", duration=fi, initial_metadata=b.metadata, b.source),
+          fade.out(type="sin", duration=fo, initial_metadata=a.metadata, a.source)
+        ])
+      end
+    end
+
+    def report_track(slug, is_first, default_cross, m) =
       track_id_str = m["radio_track_id"]
       rel_path = m["radio_rel_path"]
       filename = m["filename"]
@@ -311,6 +366,14 @@ let
       if track_id_str != "" or filename != "" or rel_path != "" or artist != "" or title != "" then
         track_id = int_of_string(default=0, track_id_str)
         track_duration = float_of_string(default=0.0, m["duration"])
+        eff_duration = float_of_string(default=0.0, m["radio_eff_duration"])
+        cross_dur = float_of_string(default=default_cross, m["liq_cross_duration"])
+        report_delay =
+          if is_first then
+            0.0
+          else
+            clamp_float(cross_dur * 0.40, 0.5, 3.5)
+          end
         payload = json.stringify(compact=true, {
           station = slug,
           track_id = track_id,
@@ -319,9 +382,10 @@ let
           artist = artist,
           title = title,
           album = album,
-          duration = track_duration
+          duration = track_duration,
+          eff_duration = eff_duration
         })
-        thread.run(fast=false, {
+        thread.run(delay=report_delay, fast=false, {
           try
             resp = http.post(
               timeout=2.0,
@@ -343,6 +407,8 @@ let
     end
 
     def mk_station(~slug, ~name, ~description, ~mount) =
+      default_cross = station_default_cross(slug)
+      started_ref = ref(false)
       s = request.dynamic(
         id="req_#{slug}",
         retry_delay=5.0,
@@ -350,11 +416,31 @@ let
         {next_track(slug)}
       )
       s = amplify(id="amp_#{slug}", override="liq_normalize_track_gain", 1.0, s)
-      s = limit(id="lim_#{slug}", attack=10.0, release=200.0, ratio=10.0, threshold=-2.0, s)
-      s = crossfade(id="xfade_#{slug}", duration=3.0, fade_in=1.5, fade_out=1.5, s)
+      s = cross(
+        id="xfade_#{slug}",
+        duration=default_cross,
+        override_duration="liq_cross_duration",
+        width=2.0,
+        deduplicate=true,
+        fun (a, b) -> dj_transition(default_cross, a, b),
+        s
+      )
+      s = limit(id="lim_#{slug}", attack=10.0, release=200.0, ratio=10.0, threshold=-1.5, s)
       s = mksafe(id="safe_#{slug}", s)
 
-      s.on_metadata(synchronous=false, fun (m) -> report_track(slug, m))
+      s.on_metadata(synchronous=false, fun (m) -> begin
+        has_meta =
+          m["radio_track_id"] != "" or
+          m["filename"] != "" or
+          m["radio_rel_path"] != "" or
+          m["artist"] != "" or
+          m["title"] != ""
+        if has_meta then
+          is_first = not started_ref()
+          started_ref.set(true)
+          report_track(slug, is_first, default_cross, m)
+        end
+      end)
 
       clock.assign_new(id="clock_#{slug}", sync="cpu", [s])
 
