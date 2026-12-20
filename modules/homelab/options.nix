@@ -156,7 +156,7 @@ in
 
       netbirdProxy = mkOption {
         type = types.str;
-        default = "100.76.72.40";
+        default = "100.76.6.187";
         description = "NetBird wt0 peer IPv4 address of the Oracle VPS reverse proxy.";
       };
     };

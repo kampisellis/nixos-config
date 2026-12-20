@@ -89,7 +89,7 @@ in
           header {
             Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
             ?X-Content-Type-Options "nosniff"
-            ?Referrer-Policy "strict-origin-when-cross-origin"
+            Referrer-Policy "strict-origin-when-cross-origin"
           }
 
           @radio_internal path /api/internal /api/internal/*

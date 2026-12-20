@@ -163,6 +163,7 @@ let
     <mount type="normal">
         <mount-name>${st.mount}</mount-name>
         <max-listeners>12</max-listeners>
+        <charset>UTF-8</charset>
         <public>false</public>
     </mount>
   '';
@@ -175,7 +176,7 @@ let
         <hostname>127.0.0.1</hostname>
 
         <limits>
-            <clients>20</clients>
+            <clients>32</clients>
             <sources>8</sources>
             <queue-size>262144</queue-size>
             <client-timeout>12</client-timeout>
@@ -252,7 +253,7 @@ let
   renderStationCall = st: ''
     mk_station(
       slug=${builtins.toJSON st.slug},
-      name=${builtins.toJSON "${svcCfg.siteName} — ${st.name}"},
+      name=${builtins.toJSON "${svcCfg.siteName} - ${st.name}"},
       description=${builtins.toJSON st.description},
       mount=${builtins.toJSON st.mount}
     )
@@ -445,7 +446,7 @@ let
 
       clock.assign_new(id="clock_#{slug}", sync="cpu", [s])
 
-      output.icecast(
+      o = output.icecast(
         id="icecast_#{slug}",
         %mp3(bitrate=${toString svcCfg.bitrate}, samplerate=44100, stereo=true),
         host="127.0.0.1",
@@ -456,13 +457,14 @@ let
         name=name,
         description=description,
         url=${builtins.toJSON "https://${svcCfg.publicDomain}"},
+        encoding="UTF-8",
         public=false,
-        on_error=fun (~restart_in, err) -> begin
-          log.important(label="radio-#{slug}", "icecast output error: #{err}; retrying in 3s")
-          restart_in(3.0)
-        end,
         s
       )
+      o.on_error(synchronous=true, fun (~restart_in, err) -> begin
+        log.important(label="radio-#{slug}", "icecast output error: #{err}; retrying in 3s")
+        restart_in(3.0)
+      end)
     end
 
     ${lib.concatMapStringsSep "\n" renderStationCall svcCfg.stations}
