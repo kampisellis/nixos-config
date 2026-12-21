@@ -39,11 +39,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797801555,
-        "narHash": "sha256-SrHbtKemKwClWLBWoulwvceWecHdclh6uWoj2a3JS14=",
+        "lastModified": 1797842395,
+        "narHash": "sha256-cgsxqymdyC7qkgHjo5bHrZjCvWf2n7ON9+ufvyjcIfk=",
         "owner": "kampisellis",
         "repo": "radio-stack",
-        "rev": "5563b262c1ca0fee11c4218fc422b229b0464fda",
+        "rev": "ed0ccef7b4c664e5ae712b5b624f90eb823d138a",
         "type": "github"
       },
       "original": {
