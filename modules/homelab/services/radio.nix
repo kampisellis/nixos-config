@@ -44,6 +44,12 @@ let
           description = "Icecast2 mountpoint path.";
         };
 
+        badge = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional short badge text (e.g. \"NEW\") shown beside the station name.";
+        };
+
         theme = {
           accent = lib.mkOption {
             type = lib.types.str;
@@ -139,6 +145,19 @@ let
         menuText = "#ffffff";
       };
     }
+    {
+      slug = "chilly";
+      name = "CHILLY";
+      description = "Soft Pop";
+      mount = "/listen/chilly";
+      badge = "NEW";
+      theme = {
+        accent = "#24b8b8";
+        bg = "#000a0c";
+        menuBg = "#003b44";
+        menuText = "#6ff2ea";
+      };
+    }
   ];
 
   # 1. Generated stations.json for radio-api
@@ -146,15 +165,21 @@ let
     builtins.toJSON {
       site_name = svcCfg.siteName;
       allowed_hosts = allowedHosts;
-      stations = map (st: {
-        inherit (st)
-          slug
-          name
-          description
-          mount
-          theme
-          ;
-      }) svcCfg.stations;
+      stations = map (
+        st:
+        {
+          inherit (st)
+            slug
+            name
+            description
+            mount
+            theme
+            ;
+        }
+        // lib.optionalAttrs (st.badge != null && st.badge != "") {
+          inherit (st) badge;
+        }
+      ) svcCfg.stations;
     }
   );
 
@@ -176,8 +201,8 @@ let
         <hostname>127.0.0.1</hostname>
 
         <limits>
-            <clients>32</clients>
-            <sources>8</sources>
+            <clients>40</clients>
+            <sources>${toString (lib.max 16 (builtins.length svcCfg.stations + 4))}</sources>
             <queue-size>262144</queue-size>
             <client-timeout>12</client-timeout>
             <header-timeout>10</header-timeout>
@@ -305,6 +330,8 @@ let
         9.5
       elsif slug == "nocturne" then
         9.0
+      elsif slug == "chilly" then
+        8.5
       elsif slug == "groove" then
         8.0
       elsif slug == "fuzz" then
@@ -545,7 +572,7 @@ in
       subdomain = "radio";
       group = "Apps & Data";
       icon = "mdi-radio-#ff2a2a";
-      description = "6-Station Web Radio";
+      description = "${toString (builtins.length svcCfg.stations)}-Station Web Radio";
       siteMonitor = "http://127.0.0.1:${toString cfg.ports.radioApi}/healthz";
       order = 55;
       extraCaddyConfig = ''
@@ -668,7 +695,7 @@ in
         };
 
         liquidsoap = {
-          description = "Liquidsoap 6-station audio playout engine (${svcCfg.siteName})";
+          description = "Liquidsoap ${toString (builtins.length svcCfg.stations)}-station audio playout engine (${svcCfg.siteName})";
           after = [
             "icecast.service"
             "radio-api.service"
